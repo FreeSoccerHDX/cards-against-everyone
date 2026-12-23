@@ -10,6 +10,13 @@ var lastRenderedHandSignature = null; // Hand nur neu aufbauen, wenn sie sich ge
 var pendingAnswerSubmitKey = null;  // Abgabe gesendet, Server hat sie noch nicht bestätigt
 var pendingDiscardSubmit = false;   // Abwerfen gesendet, Antwort steht noch aus
 var lastAnnouncedResultKey = null;  // Rundengewinner nur einmal pro Runde ankündigen
+var lastSoundStateKey = null;       // Phasenwechsel-Sounds nur einmal pro Phase
+var lastOwnScore = null;            // für den Punkte-Sound
+var lastTickSecond = null;          // Timer-Tick nur einmal pro Sekunde
+
+function playSfx(name) {
+    if (window.sfx) window.sfx.play(name);
+}
 
 // Ersetzt die Lücken einer (escapten) Frage durch die escapten Antworten
 function fillBlanks(text, answers, className) {
@@ -66,6 +73,9 @@ function resetLocalGameState() {
     pendingAnswerSubmitKey = null;
     pendingDiscardSubmit = false;
     lastAnnouncedResultKey = null;
+    lastSoundStateKey = null;
+    lastOwnScore = null;
+    lastTickSecond = null;
     playerHand.innerHTML = '';
     playerHandDiscard.innerHTML = '';
     answerOptionsList.innerHTML = '';
@@ -74,6 +84,7 @@ function resetLocalGameState() {
 }
 
 function stopRoundEndTicking() {
+    if (window.sfx) window.sfx.stop('round_end_tick');
     if (typeof soundRoundEndTicking !== 'undefined') {
         soundRoundEndTicking.pause();
         soundRoundEndTicking.currentTime = 0;
@@ -170,6 +181,7 @@ submitAnswersBtn.addEventListener('click', () => {
     pendingAnswerSubmitKey = currentRoundKey;
     submitAnswersBtn.disabled = true;
     socket.emit('submit_answers', { answer_indices: selectedCards.slice() });
+    playSfx('card_submit');
     answerPhase.classList.add('hidden');
     waitingVotePhase.classList.remove('hidden');
 });
@@ -208,6 +220,7 @@ submitDiscardBtn.addEventListener('click', () => {
     pendingDiscardSubmit = true;
     submitDiscardBtn.disabled = true;
     socket.emit('submit_discard_cards', { card_ids: selectedDiscardCardsIDs.slice() });
+    playSfx('card_submit');
 });
 socket.on("cards_discarded", (data) => {
     window.currentGameData = data.game;
@@ -266,6 +279,7 @@ socket.on('player_joined', (data) => {
         `${data.username} ist beigetreten`;
     if (data.username !== window.currentUsername) {
         showNotification(message, 'info');
+        playSfx('player_join');
     }
 
     window.currentGameData = data.game;
@@ -299,6 +313,7 @@ socket.on('kicked_from_game', (data) => {
 socket.on('player_left', (data) => {
     if (data.username !== window.currentUsername) {
         showNotification(`${data.username} hat das Spiel verlassen`, 'info');
+        playSfx('player_leave');
     }
     let game = data.game;
     window.currentGameData = game;
@@ -406,6 +421,12 @@ function updateTimerDisplay(timeLeft, maxTime) {
     // Update Zahl
     timerSeconds.textContent = timeLeft;
 
+    // Tick in den letzten Sekunden der Kartenwahl (bei der Czar-Wahl tickt der Server-Sound)
+    if (game.state === 'choosing_cards' && !game.paused && timeLeft >= 1 && timeLeft <= 5 && timeLeft !== lastTickSecond) {
+        playSfx('timer_tick');
+    }
+    lastTickSecond = timeLeft;
+
     // Berechne Prozentsatz für Kreis (r=22 für kleineren Kreis)
     const circumference = 2 * Math.PI * 22;
     const progress = maxTime > 0 ? Math.min(1, timeLeft / maxTime) : 0;
@@ -476,7 +497,9 @@ function toggleCardSelection(index, cardEl) {
     if (selectedIndex > -1) {
         // Deselect
         selectedCards.splice(selectedIndex, 1);
+        playSfx('card_deselect');
     } else {
+        playSfx('card_select');
         // Select - if already max selected, remove oldest selection
         if (selectedCards.length >= numBlanks) {
             selectedCards.shift();
@@ -760,7 +783,9 @@ function toggleDiscardCardSelection(index, cardEl) {
         // Deselect
         selectedDiscardCardsIDs.splice(selectedIndex, 1);
         cardEl.classList.remove('selected');
+        playSfx('card_deselect');
     } else {
+        playSfx('card_select');
         // Select
         selectedDiscardCardsIDs.push(index);
         cardEl.classList.add('selected');
@@ -866,11 +891,17 @@ function update_resultPhase(game) {
 
     if(window.currentUsername === winningUsername) {
         roundWinner.textContent = "Du gewinnst diese Runde!";
-        if (announce) showNotification(`Du gewinnst diese Runde!`, 'success');
+        if (announce) {
+            showNotification(`Du gewinnst diese Runde!`, 'success');
+            playSfx('you_won_round');
+        }
     } else {
         var playerColor = generatePlayerColor(winningUsername);
         roundWinner.innerHTML = `<span class="player-badge" style="background-color: ${playerColor.bgColor}; color: ${playerColor.textColor};">${escapeHtml(winningUsername)}</span> gewinnt diese Runde!`;
-        if (announce) showNotification(`${winningUsername} gewinnt diese Runde!`, 'success');
+        if (announce) {
+            showNotification(`${winningUsername} gewinnt diese Runde!`, 'success');
+            playSfx('winner_pick');
+        }
     }
 }
 
@@ -952,7 +983,7 @@ function update_czarSelection(game) {
                     // Sofortiges Feedback, der Server bestätigt mit einem game_state_update
                     reactionsDiv.querySelectorAll('.reaction-button').forEach(b => b.classList.toggle('selected-reaction', b === btn));
                     socket.emit('submit_reaction', { to_player_index: i, points: reaction.points });
-                    showNotification(`Du hast ${reaction.points > 0 ? '+' : ''}${reaction.points} Punkte gegeben!`, 'success');
+                    playSfx('card_select');
                 });
                 reactionsDiv.appendChild(btn);
             });
@@ -981,6 +1012,7 @@ function selectWinner(index, optionEl) {
     });
     optionEl.classList.add('selected-winner');
     optionEl.classList.add('winner-flip');
+    playSfx('card_flip');
     
     socket.emit('vote_winner', { winner_index: parseInt(index) });
 }
@@ -1026,9 +1058,17 @@ function update_scores(game) {
     scoresPanel.innerHTML = '';
     const maxScore = Math.max(0, ...Object.values(game.scores));
 
+    const ownScore = game.scores[window.currentUsername];
+    const ownScoreRose = typeof ownScore === 'number' && lastOwnScore !== null && ownScore > lastOwnScore;
+    if (ownScoreRose) playSfx('score_up');
+    lastOwnScore = typeof ownScore === 'number' ? ownScore : null;
+
     for (const [player, score] of Object.entries(game.scores)) {
         const item = document.createElement('div');
         item.className = 'score-item';
+        if (ownScoreRose && player === window.currentUsername) {
+            item.classList.add('score-bump');
+        }
         if (score === maxScore && score > 0) {
             item.classList.add('leading');
         }
@@ -1140,6 +1180,7 @@ function updateGameRoom(game) {
     }
 
     syncRoundState(game);
+    playPhaseSound(game, state);
 
     if(state === 'lobby') {
         // zeig die lobby und aktualisiere die spielerliste, einstellungen usw.
@@ -1162,6 +1203,16 @@ function updateGameRoom(game) {
     
 }
 
+
+// Sound beim Aufdecken der Antworten (nur beim Phasenwechsel, nicht bei jedem Update)
+function playPhaseSound(game, state) {
+    const key = `${game.game_id}:${game.current_round}:${state}`;
+    if (key === lastSoundStateKey) return;
+    const firstUpdate = lastSoundStateKey === null;
+    lastSoundStateKey = key;
+    if (state !== 'choosing_winner') stopRoundEndTicking();
+    if (!firstUpdate && state === 'choosing_winner') playSfx('card_flip');
+}
 
 socket.on('game_reset_to_lobby', (game) => {
     // Zurück zur Game-Lobby
