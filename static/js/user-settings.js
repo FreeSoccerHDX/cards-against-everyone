@@ -6,10 +6,14 @@ const darkModeToggle = document.getElementById('dark-mode-toggle');
 const sliderVolume = document.getElementById("volume");
 const outputVolumeValue = document.getElementById("volumeValue");
 
-const soundGameStart = new Audio('/static/sounds/game_start_sfx.wav');
-const soundRoundStart = new Audio('/static/sounds/round_start_sfx.wav');
-const soundRoundEndTicking = new Audio('/static/sounds/round_end_tick.mp3');
-const soundGameFinished = new Audio('/static/sounds/game_finished.mp3');
+// Fallback ohne sfx.js: einfache Audio-Elemente für die Server-Sounds
+const fallbackSounds = {
+    game_start: '/static/sounds/game_start_sfx.wav',
+    round_start: '/static/sounds/round_start_sfx.wav',
+    round_end_tick: '/static/sounds/round_end_tick.mp3',
+    game_finished: '/static/sounds/game_finished.mp3'
+};
+const fallbackAudio = {};
 
 
 // Gespeicherten Wert auf 0-100 begrenzen (ungültiger Wert würde audio.volume = NaN werfen)
@@ -22,10 +26,12 @@ var currentVolume = parseVolume(safeStorage.get("volume"));
 
 function applyVolume() {
     outputVolumeValue.textContent = currentVolume;
-    soundGameStart.volume = currentVolume / 100;
-    soundRoundStart.volume = currentVolume / 100;
-    soundRoundEndTicking.volume = currentVolume / 100;
-    soundGameFinished.volume = currentVolume / 100;
+    if (window.sfx) {
+        window.sfx.setVolume(currentVolume);
+    }
+    Object.values(fallbackAudio).forEach(audio => {
+        audio.volume = currentVolume / 100;
+    });
 }
 
 sliderVolume.value = currentVolume;
@@ -37,24 +43,39 @@ sliderVolume.addEventListener("input", (event) => {
     applyVolume();
 });
 
-function playSound(sound) {
-    sound.currentTime = 0;
-    // play() wird abgelehnt, solange der Nutzer noch nicht mit der Seite interagiert hat
-    const result = sound.play();
-    if (result && result.catch) {
-        result.catch(() => {});
+// Beim Loslassen kurz Probe hören lassen
+sliderVolume.addEventListener("change", () => {
+    if (window.sfx) {
+        window.sfx.play('score_up', { force: true });
     }
+});
+
+function playSound(name) {
+    if (window.sfx) {
+        window.sfx.play(name);
+        return;
+    }
+    if (currentVolume <= 0 || !fallbackSounds[name]) {
+        return;
+    }
+    try {
+        if (!fallbackAudio[name]) {
+            fallbackAudio[name] = new Audio(fallbackSounds[name]);
+        }
+        const sound = fallbackAudio[name];
+        sound.volume = currentVolume / 100;
+        sound.currentTime = 0;
+        // play() wird abgelehnt, solange der Nutzer noch nicht mit der Seite interagiert hat
+        const result = sound.play();
+        if (result && result.catch) {
+            result.catch(() => {});
+        }
+    } catch (e) { /* Audio nicht verfügbar */ }
 }
 
 window.socket.on('sound_event', (name) => {
-    if (name === 'game_start') {
-        playSound(soundGameStart);
-    } else if (name === 'round_start') {
-        playSound(soundRoundStart);
-    } else if (name === 'round_end_tick') {
-        playSound(soundRoundEndTicking);
-    } else if (name === 'game_finished') {
-        playSound(soundGameFinished);
+    playSound(name);
+    if (name === 'game_finished') {
         showConfetti();
     }
 });
