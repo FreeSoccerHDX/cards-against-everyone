@@ -30,8 +30,12 @@ let settingsTimeout = null;
 
 // Zahl aus Input lesen; ungültige Werte (außerhalb min/max) werden nicht gesendet
 function readNumber(input) {
-    const value = parseInt(input.value);
-    return (Number.isNaN(value) || !input.checkValidity()) ? null : value;
+    // Number statt parseInt: "1e2" ist ein gültiges Zahlenfeld (100), parseInt ergäbe 1
+    if (input.value.trim() === '') {
+        return null;
+    }
+    const value = Number(input.value);
+    return (!Number.isInteger(value) || !input.checkValidity()) ? null : value;
 }
 
 function autoSaveSettings() {
@@ -88,7 +92,24 @@ function restoreInvalidNumber(input, key) {
 function initializeSettingsListeners() {
     numberSettingsInputs.forEach(([input, key]) => {
         input.addEventListener('blur', () => restoreInvalidNumber(input, key));
+        // Mobile: Ziffernblock ohne Komma/Minus
+        input.inputMode = 'numeric';
     });
+
+    // Enter bestätigt das Feld (schließt auf dem Handy die Tastatur)
+    settingsInputs.forEach(input => {
+        if (input.type === 'checkbox') {
+            return;
+        }
+        input.enterKeyHint = 'done';
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                input.blur();
+            }
+        });
+    });
+    settingsPassword.setAttribute('autocomplete', 'new-password');
 
     settingsName.addEventListener('input', autoSaveSettings);
     // Leerer Name wird nicht gespeichert -> beim Verlassen letzten gültigen Namen wiederherstellen

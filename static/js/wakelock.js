@@ -1,9 +1,15 @@
 let wakeLock = null;
+let wakeLockPending = false;
 
 async function enableWakeLock() {
   if (!("wakeLock" in navigator)) {
     return;
   }
+  // Nur im sichtbaren Tab möglich; keinen zweiten Lock anfordern, solange einer aktiv ist
+  if (document.visibilityState !== "visible" || wakeLockPending || (wakeLock && !wakeLock.released)) {
+    return;
+  }
+  wakeLockPending = true;
   try {
     wakeLock = await navigator.wakeLock.request("screen");
 
@@ -14,6 +20,8 @@ async function enableWakeLock() {
     console.log("Wake Lock aktiv");
   } catch (err) {
     console.error(`${err.name}, ${err.message}`);
+  } finally {
+    wakeLockPending = false;
   }
 }
 
@@ -25,3 +33,6 @@ document.addEventListener("visibilitychange", () => {
     enableWakeLock();
   }
 });
+
+// Manche Browser verlangen eine Nutzeraktion -> beim ersten Tippen/Klick erneut versuchen
+document.addEventListener("pointerdown", enableWakeLock, { passive: true });

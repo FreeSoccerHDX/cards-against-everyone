@@ -1,4 +1,7 @@
 
+// Zuletzt vorgeschlagener Name: nur diesen (oder ein leeres Feld) überschreiben, nie Eigeneingaben
+var lastSuggestedFunnyName = '';
+
 function getRandomFunnyName() {
     let tryFunnyNames = [];
 
@@ -11,8 +14,14 @@ function getRandomFunnyName() {
     window.socket.emit('funny_name_used', {names: tryFunnyNames});
 }
 window.socket.on('funny_name_used_response', (data) => {
-    if (data.available) {
-        document.getElementById('username-input').value = data.name;
+    const input = document.getElementById('username-input');
+    // Antwort kann nach dem Login oder nach eigener Eingabe ankommen
+    if (!data.available || window.currentUsername) {
+        return;
+    }
+    if (input.value === '' || input.value === lastSuggestedFunnyName) {
+        input.value = data.name;
+        lastSuggestedFunnyName = data.name;
     }
 });
 

@@ -5,6 +5,22 @@ window.socket = socket;
 // Initialisiere global ui object nach Socket-Initialisierung
 window.ui = {};
 
+// localStorage kann im privaten Modus oder bei blockierten Cookies Fehler werfen
+const safeStorage = {
+    get(key) {
+        try { return localStorage.getItem(key); } catch (e) { return null; }
+    },
+    set(key, value) {
+        try { localStorage.setItem(key, value); } catch (e) { /* ignorieren */ }
+    },
+    remove(key) {
+        try { localStorage.removeItem(key); } catch (e) { /* ignorieren */ }
+    }
+};
+
+// Touch-Geräte: kein automatischer Fokus, sonst springt die Bildschirmtastatur auf
+const isTouchDevice = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+
 // Initialisiere Game Settings nach Socket-Initialisierung
 window.gameSettings.initialize();
 
@@ -31,6 +47,9 @@ function clearUrlParams() {
 
 var lastNotificationTimeout = null;
 function showNotification(message, type = 'info') {
+    if (!message) {
+        return;
+    }
     notification.textContent = message;
     notification.className = 'notification show';
     if (type === 'error') notification.classList.add('error');
@@ -42,19 +61,30 @@ function showNotification(message, type = 'info') {
     }
     lastNotificationTimeout = setTimeout(() => {
         notification.classList.remove('show');
+        lastNotificationTimeout = null;
     }, 3000);
 }
+
+// Benachrichtigung per Klick/Tipp schließen
+notification.addEventListener('click', () => {
+    clearTimeout(lastNotificationTimeout);
+    lastNotificationTimeout = null;
+    notification.classList.remove('show');
+});
 
 
 var currentPingID = 0;
 // Ping Event
 function sendPing() {
+    // Offline nicht puffern, sonst kommen nach dem Reconnect veraltete Pings mit riesiger Latenz an
+    if (!socket.connected) {
+        return;
+    }
     socket.emit('ping', {
         "pingId": currentPingID++ ,
         "startTime": Date.now()
     });
 }
-sendPing(); // Sofortiger Ping beim Start
 setInterval(() => {
     sendPing();
 }, 5000);
@@ -67,14 +97,26 @@ socket.on('pong', (data) => {
 
 
 // Verbindung verloren: Banner anzeigen, Socket.IO verbindet automatisch neu
+var hasConnectedBefore = false;
 socket.on('disconnect', () => {
     console.log('Verbindung zum Server verloren');
     connectionBanner.classList.remove('hidden');
+    pingDisplay.textContent = '';
+});
+
+// Während der Trennung gepufferte Aktionen verwerfen: der Server kennt den neuen Socket
+// erst nach 'reconnect_user', sonst gäbe es nur "Nicht angemeldet"-Fehler
+socket.io.on('open', () => {
+    if (hasConnectedBefore) {
+        socket.sendBuffer = [];
+    }
 });
 
 socket.on('connect', () => {
     console.log('Verbindung zum Server hergestellt');
     connectionBanner.classList.add('hidden');
+    hasConnectedBefore = true;
+    sendPing();
 
     // Mit gespeichertem Token die Sitzung wiederherstellen (auch nach Seiten-Reload)
     const token = window.ui.getSavedToken();
@@ -101,6 +143,7 @@ socket.on('reconnected', (data) => {
         window.currentUsername = null;
         window.currentGameData = null;
         showNotification(data.message, 'error');
+        window.ui.hideAllModals();
         window.ui.showLoginScreen();
         return;
     }
@@ -114,6 +157,7 @@ socket.on('reconnected', (data) => {
 // Anderer Tab hat die Sitzung übernommen
 socket.on('session_taken_over', () => {
     sessionTakenOver = true;
+    window.ui.hideAllModals();
     sessionTakenOverOverlay.classList.remove('hidden');
 });
 
@@ -132,14 +176,23 @@ sessionTakeBackBtn.addEventListener('click', () => {
 
 // Handle game info response (für Join-Links)
 socket.on('game_info_link_join', (game) => {
-    window.ui.showServerLobby(); // Zeige Lobby im Hintergrund
+    // Bereits in diesem Spiel (z.B. Reload mit Link in der URL) -> nichts zu tun
+    if (window.currentGameData && window.currentGameData.game_id === game.id) {
+        return;
+    }
+    // Ohne laufendes Spiel Lobby im Hintergrund zeigen, sonst bleibt der Spielraum sichtbar
+    if (!window.currentGameData) {
+        window.ui.showServerLobby();
+    }
     window.ui.showJoinGameModal(game); // Zeige Join-Modal
 });
 
 // Handle game info error-response (für Join-Links)
 socket.on('game_info_link_join_error', (data) => {
     showNotification(data.message, 'error');
-    window.ui.showServerLobby();
+    if (!window.currentGameData) {
+        window.ui.showServerLobby();
+    }
     clearUrlParams();
 });
 

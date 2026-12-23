@@ -10,11 +10,18 @@ const createGameCancel = document.getElementById('create-game-cancel');
 function showCreateGameModal() {
     window.ui.hideAllModals(); // es kann kein anderes Modal offen sein
 
-    gameNameInput.value = `${window.currentUsername}'s Spiel`;
+    // maxlength greift bei per Script gesetzten Werten nicht
+    gameNameInput.value = `${window.currentUsername}'s Spiel`.slice(0, 30);
     gamePublicCheckbox.checked = true;
     gamePasswordInput.value = '';
 
     window.ui.showModal(createGameModal);
+
+    // Auf Touch-Geräten nicht fokussieren, sonst verdeckt die Tastatur das Modal
+    if (!isTouchDevice) {
+        gameNameInput.focus();
+        gameNameInput.select();
+    }
 }
 
 function hideCreateGameModal() {
@@ -22,7 +29,11 @@ function hideCreateGameModal() {
 }
 
 
-createGameConfirm.addEventListener('click', () => {
+function submitCreateGame() {
+    // Doppelte Erstellung verhindern (z.B. Enter + Klick)
+    if (!createGameModal.classList.contains('active')) {
+        return;
+    }
     const name = gameNameInput.value.trim() || 'Neues Spiel';
     const isPublic = gamePublicCheckbox.checked;
     const password = gamePasswordInput.value.trim();
@@ -34,14 +45,28 @@ createGameConfirm.addEventListener('click', () => {
     });
     
     window.ui.hideCreateGameModal();
+}
+
+createGameConfirm.addEventListener('click', submitCreateGame);
+
+// Enter in den Eingabefeldern erstellt das Spiel
+[gameNameInput, gamePasswordInput].forEach(input => {
+    input.enterKeyHint = 'done';
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            submitCreateGame();
+        }
+    });
 });
-
-
+gamePasswordInput.setAttribute('autocomplete', 'new-password');
 
 createGameCancel.addEventListener('click', () => {
     window.ui.hideCreateGameModal();
 });
 
+
+window.ui.setModalCloser(createGameModal, hideCreateGameModal);
 
 window.ui.showCreateGameModal = showCreateGameModal;
 window.ui.hideCreateGameModal = hideCreateGameModal;
