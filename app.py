@@ -1,10 +1,13 @@
 from flask import Flask, render_template, request
 from flask_socketio import SocketIO, emit, join_room, leave_room
+import mimetypes
 import os
 import re
 import secrets
 import time
 import traceback
+mimetypes.add_type('application/manifest+json', '.webmanifest')
+
 from game import Game, BOT_NAME_PREFIX, SETTINGS_SCHEMA
 
 DEBUG = os.environ.get('DEBUG', '0') == '1'

@@ -1180,7 +1180,7 @@ function updateGameRoom(game) {
     }
 
     syncRoundState(game);
-    playPhaseSound(game, state);
+    onPhaseChange(game, state);
 
     if(state === 'lobby') {
         // zeig die lobby und aktualisiere die spielerliste, einstellungen usw.
@@ -1204,14 +1204,29 @@ function updateGameRoom(game) {
 }
 
 
-// Sound beim Aufdecken der Antworten (nur beim Phasenwechsel, nicht bei jedem Update)
-function playPhaseSound(game, state) {
+// Sounds und Animationen beim Phasenwechsel (nur einmal pro Phase, nicht bei jedem Update)
+var revealTimeout = null;
+function onPhaseChange(game, state) {
     const key = `${game.game_id}:${game.current_round}:${state}`;
     if (key === lastSoundStateKey) return;
     const firstUpdate = lastSoundStateKey === null;
     lastSoundStateKey = key;
     if (state !== 'choosing_winner') stopRoundEndTicking();
-    if (!firstUpdate && state === 'choosing_winner') playSfx('card_flip');
+    if (firstUpdate) return;
+
+    if (state === 'choosing_winner') {
+        playSfx('card_flip');
+        // Antworten nacheinander aufdecken; Klasse wieder entfernen, damit Re-Renders nicht erneut animieren
+        answerOptionsList.classList.add('reveal');
+        clearTimeout(revealTimeout);
+        revealTimeout = setTimeout(() => answerOptionsList.classList.remove('reveal'), 1200);
+    } else if (state === 'choosing_cards') {
+        // Fragekarte in jeder neuen Runde erneut umdrehen
+        const card = questionCardsContainer.querySelector('.question-card') || questionCardsContainer;
+        card.style.animation = 'none';
+        void card.offsetWidth;
+        card.style.animation = '';
+    }
 }
 
 socket.on('game_reset_to_lobby', (game) => {
