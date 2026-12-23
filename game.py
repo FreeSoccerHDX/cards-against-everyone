@@ -194,6 +194,10 @@ class Game:
     def _non_czar_players(self):
         return [p for p in self.active_players if p != self.czar]
 
+    def _is_connected_human(self, playerName):
+        # Bots sind immer "verbunden" und dürfen allein das Spiel nicht vorantreiben
+        return self.is_status_connected(playerName) and not self.is_bot(playerName)
+
     def _promote_pending_players(self):
         for playerName in self.pending_players:
             self.active_players.append(playerName)
@@ -276,6 +280,14 @@ class Game:
         for player in self.members():
             self._emit_to_player(player, channel, data)
 
+    def _visible_submissions(self, current_playerName):
+        """Abgegebene Karten sind erst bei der Czar-Wahl sichtbar, vorher nur wer abgegeben hat"""
+        if self.state == 'choosing_cards':
+            return {p: (cards if p == current_playerName else []) for p, cards in self.submitted_white_cards.items()}
+        if self.state == 'special_discard_round':
+            return {p: [] for p in self.submitted_white_cards}
+        return self.submitted_white_cards
+
     def get_socket_game_data(self, current_playerName: str = None):
         settings = dict(self.settings)
         # Passwort nur an den Owner schicken (braucht es für das Einstellungsfeld)
@@ -298,7 +310,7 @@ class Game:
             "current_black_card": self.current_black_card,
             "player_mapping": self.player_mapping,
             "winning_white_cards": self.winning_white_cards,
-            "submitted_white_cards": self.submitted_white_cards if self.state != 'special_discard_round' else {p: [] for p in self.submitted_white_cards},
+            "submitted_white_cards": self._visible_submissions(current_playerName),
             "scores": self.scores,
             "czarIndex": self.czarIndex,
             "czar": self.czar,
@@ -389,6 +401,10 @@ class Game:
                 self._advance_if_all_submitted()
             elif self.state == 'special_discard_round':
                 self._advance_if_all_discarded()
+            elif self.state == 'choosing_winner' and self.czar is None and not self.winner_chosen \
+                    and not self.paused:
+                # Czar hat das Spiel verlassen -> nicht bis zum Timer-Ablauf warten
+                self._choose_random_winner()
         elif self.state == 'game_ended':
             self._check_all_returned_to_lobby()
 
@@ -599,7 +615,8 @@ class Game:
             else:
                 self._choose_random_winner()
         elif self.state == 'countdown_next_round':
-            if self.settings["discardRoundActive"] and self.current_round != 0 \
+            # Ist das Spiel vorbei, gibt es keine Wegwerfrunde mehr
+            if self._game_over_reason() is None and self.settings["discardRoundActive"] and self.current_round != 0 \
                     and (self.current_round + 1) % self.settings["discardRoundInterval"] == 0:
                 self._enter_discard_round()
             else:
@@ -684,8 +701,8 @@ class Game:
         if missing:
             if any(self.is_status_connected(p) for p in missing):
                 return False
-            # Nur noch AFK-Spieler fehlen. Sind alle AFK, wird auf den Timer gewartet.
-            if not any(self.is_status_connected(p) for p in non_czar):
+            # Nur noch AFK-Spieler fehlen. Sind alle Menschen AFK, wird auf den Timer gewartet.
+            if not any(self._is_connected_human(p) for p in non_czar):
                 return False
             self._autosubmit(missing)
 
@@ -847,7 +864,7 @@ class Game:
     def _advance_if_all_discarded(self):
         if self.state != 'special_discard_round' or self.paused:
             return False
-        connected = [p for p in self.active_players if self.is_status_connected(p)]
+        connected = [p for p in self.active_players if self._is_connected_human(p)]
         if not connected or any(p not in self.submitted_white_cards for p in connected):
             return False
         # Kurz warten, damit alle ihre neuen Karten noch sehen
@@ -858,22 +875,27 @@ class Game:
 
     # ---------- Rundenwechsel / Ende ----------
 
+    def _game_over_reason(self):
+        """Gibt den Grund zurück, falls das Spiel nach der aktuellen Runde endet, sonst None"""
+        # check if max rounds reached
+        if (self.current_round + 1) >= self.settings["maxRounds"]:
+            return "Spiel beendet: Maximale Runden erreicht"
+        # check if player reached score to win
+        for player, score in self.scores.items():
+            if score >= self.settings["maxPointsToWin"]:
+                return "Spiel beendet: Spieler {} hat gewonnen".format(player)
+        return None
+
     def next_round(self):
         if self.state != 'countdown_next_round' and self.state != 'special_discard_round':
             return False, "Falsche Spielphase"
         # Neue Karten aus der Wegwerfrunde bleiben bis zum Ende der nächsten Runde markiert
         coming_from_discard_round = self.state == 'special_discard_round'
 
-        # check if max rounds reached
-        if (self.current_round + 1) >= self.settings["maxRounds"]:
+        reason = self._game_over_reason()
+        if reason:
             self.end_game()
-            return True, "Spiel beendet: Maximale Runden erreicht"
-
-        # check if player reached score to win
-        for player, score in self.scores.items():
-            if score >= self.settings["maxPointsToWin"]:
-                self.end_game()
-                return True, "Spiel beendet: Spieler {} hat gewonnen".format(player)
+            return True, reason
 
         # Spieler, die während des Spiels beigetreten sind, steigen jetzt ein
         self._promote_pending_players()

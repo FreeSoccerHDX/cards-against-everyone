@@ -5,7 +5,7 @@ import re
 import secrets
 import time
 import traceback
-from game import Game, BOT_NAME_PREFIX
+from game import Game, BOT_NAME_PREFIX, SETTINGS_SCHEMA
 
 DEBUG = os.environ.get('DEBUG', '0') == '1'
 # Benutzer ohne Spiel werden nach so vielen Sekunden ohne Verbindung entfernt
@@ -66,6 +66,10 @@ def tick_all(now):
             success, message = game.timer_tick()
             if not success:
                 print(f"Fehler beim Timer-Tick für Spiel {game_id}: {message}", flush=True)
+
+            # Spiel durch Timer beendet -> Lobby-Liste aktualisieren (Status/Sichtbarkeit ändern sich)
+            if not game.is_game_started():
+                broadcastPublicGames()
 
             # Sende Timer-Update an Clients
             socketio.emit('timer_sync', {
@@ -133,7 +137,8 @@ def leave_current_game(username):
 
 
 def broadcastPublicGames():
-    for username, user in users.items():
+    # Kopie, da sich users während der Emits ändern kann
+    for username, user in list(users.items()):
         if user['status'] == 'connected':
             socketio.emit('public_games_list', {'games': get_public_games(username)}, room=user['sid'])
 
@@ -215,7 +220,7 @@ def handle_disconnect(*args):
 
 
 @socketio.on('ping')
-def handle_ping(data):
+def handle_ping(data=None):
     data = as_dict(data)
     emit('pong', {
         "serverTime": time.time(),
@@ -229,7 +234,7 @@ def handle_ping(data):
 
 
 @socketio.on('funny_name_used')
-def handle_funny_name_used(data):
+def handle_funny_name_used(data=None):
     names = as_dict(data).get('names', [])
     if not isinstance(names, list):
         names = []
@@ -244,7 +249,7 @@ def handle_funny_name_used(data):
 
 
 @socketio.on('set_username')
-def handle_set_username(data):
+def handle_set_username(data=None):
     username = as_dict(data).get('username', '')
     if not isinstance(username, str):
         username = ''
@@ -300,7 +305,7 @@ def handle_set_username(data):
 
 
 @socketio.on('reconnect_user')
-def handle_reconnect(data):
+def handle_reconnect(data=None):
     token = as_dict(data).get('token')
     username = users_by_token.get(token) if isinstance(token, str) else None
 
@@ -348,7 +353,7 @@ def handle_reconnect(data):
 
 
 @socketio.on('logout')
-def handle_logout():
+def handle_logout(*args):
     username = users_by_sid.get(request.sid)
     if username and username in users:
         leave_current_game(username)
@@ -362,14 +367,11 @@ def handle_logout():
 # ########################################
 
 @socketio.on('create_game')
-def handle_create_game(data):
+def handle_create_game(data=None):
     success, username, _ = get_current_data(need_game=False)
     if not success:
         return
     data = as_dict(data)
-
-    # Vorheriges Spiel verlassen
-    leave_current_game(username)
 
     game_name = data.get('name')
     if not isinstance(game_name, str) or not game_name.strip():
@@ -377,8 +379,17 @@ def handle_create_game(data):
     password = data.get('password', '')
     if not isinstance(password, str):
         password = ''
+    password = password.strip()
+    # Zu langes Passwort nicht stillschweigend verwerfen (Spiel wäre sonst ungeschützt)
+    max_password_length = SETTINGS_SCHEMA["password"][2]
+    if len(password) > max_password_length:
+        emit('error', {'message': f'Das Passwort darf maximal {max_password_length} Zeichen lang sein'})
+        return
 
-    game = Game(socketio, users, username, game_name[:30], isPublicVisible=bool(data.get('is_public', True)), password=password)
+    # Vorheriges Spiel verlassen
+    leave_current_game(username)
+
+    game = Game(socketio, users, username, game_name.strip()[:30], isPublicVisible=bool(data.get('is_public', True)), password=password)
     games[game.game_id] = game
 
     users[username]['game_id'] = game.game_id
@@ -390,7 +401,7 @@ def handle_create_game(data):
 
 
 @socketio.on('get_public_games')
-def handle_get_public_games():
+def handle_get_public_games(*args):
     success, username, _ = get_current_data(need_game=False)
     if not success:
         return
@@ -398,7 +409,7 @@ def handle_get_public_games():
 
 
 @socketio.on('get_game_info_link_join')
-def handle_get_game_info(data):
+def handle_get_game_info(data=None):
     success, _, _ = get_current_data(need_game=False)
     if not success:
         return
@@ -418,7 +429,7 @@ def handle_get_game_info(data):
 
 
 @socketio.on('get_game_state')
-def handle_get_game_state():
+def handle_get_game_state(*args):
     """Sendet den aktuellen Spielzustand an den anfragenden Client"""
     success, username, game = get_current_data(need_game=True)
     if not success:
@@ -428,7 +439,7 @@ def handle_get_game_state():
 
 
 @socketio.on('join_game')
-def handle_join_game(data):
+def handle_join_game(data=None):
     success, username, _ = get_current_data(need_game=False)
     if not success:
         return
@@ -436,6 +447,9 @@ def handle_join_game(data):
 
     game_id = data.get('game_id')
     password = data.get('password', '')
+    if isinstance(password, str):
+        # Gespeicherte Passwörter sind ebenfalls getrimmt
+        password = password.strip()
     is_spectator = bool(data.get('is_spectator', False))  # Ob als Zuschauer beigetreten wird
 
     game = games.get(game_id) if isinstance(game_id, str) else None
@@ -450,16 +464,17 @@ def handle_join_game(data):
         emit('error', {'message': 'Falsches Passwort'})
         return
 
-    # Vorheriges Spiel verlassen
-    current_game = get_user_game(username)
-    if current_game and current_game is not game:
-        leave_current_game(username)
-
     success, message = game.add_player(username, isSpectator=is_spectator)
     if not success:
+        # Bisheriges Spiel bleibt erhalten, wenn der Beitritt fehlschlägt
         emit('error', {'message': message})
         broadcastPublicGames()
         return
+
+    # Vorheriges Spiel erst nach erfolgreichem Beitritt verlassen
+    current_game = get_user_game(username)
+    if current_game and current_game is not game:
+        leave_current_game(username)
 
     users[username]['game_id'] = game.game_id
     join_room(game.game_id)
@@ -480,7 +495,7 @@ def handle_join_game(data):
 
 
 @socketio.on('leave_game')
-def handle_leave_game():
+def handle_leave_game(*args):
     success, username, _ = get_current_data(need_game=True)
     if not success:
         return
@@ -494,7 +509,7 @@ def handle_leave_game():
 # ########################################
 
 @socketio.on('kick_player')
-def handle_kick_player(data):
+def handle_kick_player(data=None):
     success, kicker, game = get_current_data(need_game=True)
     if not success:
         return
@@ -536,7 +551,7 @@ def handle_kick_player(data):
 
 
 @socketio.on('add_bot')
-def handle_add_bot():
+def handle_add_bot(*args):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -559,7 +574,7 @@ def handle_add_bot():
 
 
 @socketio.on('toggle_role')
-def handle_toggle_role():
+def handle_toggle_role(*args):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -576,7 +591,7 @@ def handle_toggle_role():
 
 
 @socketio.on('force_role')
-def handle_force_role(data):
+def handle_force_role(data=None):
     """Owner erzwingt Rollenwechsel für anderen Spieler"""
     success, owner, game = get_current_data(need_game=True)
     if not success:
@@ -610,7 +625,7 @@ def handle_force_role(data):
 
 
 @socketio.on('update_settings')
-def handle_update_settings(settings):
+def handle_update_settings(settings=None):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -632,7 +647,7 @@ def handle_update_settings(settings):
 
 
 @socketio.on('start_game')
-def handle_start_game():
+def handle_start_game(*args):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -657,7 +672,7 @@ def handle_start_game():
 # ########################################
 
 @socketio.on('submit_answers')
-def handle_submit_answers(data):
+def handle_submit_answers(data=None):
     """Spieler gibt Antworten ab"""
     success, username, game = get_current_data(need_game=True)
     if not success:
@@ -680,7 +695,7 @@ def handle_submit_answers(data):
 
 
 @socketio.on('vote_winner')
-def handle_vote_winner(data):
+def handle_vote_winner(data=None):
     """Card Czar wählt Gewinner"""
     success, username, game = get_current_data(need_game=True)
     if not success:
@@ -704,7 +719,7 @@ def handle_vote_winner(data):
 
 
 @socketio.on('submit_reaction')
-def handle_submit_reaction(data):
+def handle_submit_reaction(data=None):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -716,7 +731,7 @@ def handle_submit_reaction(data):
     try:
         points = int(points)
         to_player_index = int(to_player_index)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         emit('error', {'message': 'Falscher Input'})
         return
 
@@ -729,7 +744,7 @@ def handle_submit_reaction(data):
 
 
 @socketio.on('submit_discard_cards')
-def handle_submit_discard_cards(data):
+def handle_submit_discard_cards(data=None):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -746,7 +761,7 @@ def handle_submit_discard_cards(data):
 
 
 @socketio.on('pause_game')
-def handle_pause_game():
+def handle_pause_game(*args):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -768,7 +783,7 @@ def handle_pause_game():
 
 
 @socketio.on('resume_game')
-def handle_resume_game():
+def handle_resume_game(*args):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -793,7 +808,7 @@ def handle_resume_game():
 
 
 @socketio.on('return_to_lobby')
-def handle_return_to_lobby():
+def handle_return_to_lobby(*args):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return
@@ -809,7 +824,7 @@ def handle_return_to_lobby():
 
 
 @socketio.on('reset_to_lobby')
-def handle_reset_to_lobby():
+def handle_reset_to_lobby(*args):
     success, username, game = get_current_data(need_game=True)
     if not success:
         return

@@ -215,3 +215,60 @@ def test_game_deleted_when_only_bots_left():
     owner.emit("add_bot")
     owner.emit("leave_game")
     assert game_id not in server.games
+
+
+def test_create_game_with_too_long_password_is_rejected():
+    first_id, clients = create_game_with("anna")
+    owner, _ = clients["anna"]
+    owner.emit("create_game", {"name": "Neu", "password": "x" * 51})
+    assert events(owner, "error")
+    # Kein ungeschütztes Spiel erstellt, bisheriges Spiel bleibt erhalten
+    assert list(server.games) == [first_id]
+    assert "anna" in server.games[first_id].members()
+
+
+def test_failed_join_keeps_previous_game():
+    first_id, clients = create_game_with("anna", "ben")
+    second_id, _ = create_game_with("carl", "dora", "emil")
+    server.games[second_id].settings["maxPlayers"] = 3
+    client, _ = clients["ben"]
+    client.emit("join_game", {"game_id": second_id, "password": "pw"})
+    assert events(client, "error")
+    assert "ben" in server.games[first_id].members()
+    assert server.users["ben"]["game_id"] == first_id
+
+
+def test_join_password_is_trimmed_like_stored_password():
+    game_id, _ = create_game_with("anna")
+    client, _ = login("ben")
+    client.emit("join_game", {"game_id": game_id, "password": " pw "})
+    assert "ben" in server.games[game_id].members()
+
+
+def test_handlers_survive_missing_or_bad_payloads():
+    game_id, clients = create_game_with("anna", "ben", "carl")
+    owner, _ = clients["anna"]
+    for name in ["ping", "join_game", "kick_player", "force_role", "update_settings",
+                 "submit_answers", "vote_winner", "submit_reaction", "submit_discard_cards",
+                 "funny_name_used", "reconnect_user", "get_game_info_link_join"]:
+        owner.emit(name)
+    owner.emit("get_public_games", {"unexpected": 1})
+    owner.emit("start_game")
+    owner.emit("submit_reaction", {"to_player_index": float("inf"), "points": 1})
+    assert server.games[game_id].state == "choosing_cards"
+
+
+def test_public_list_updated_when_game_ends_by_timer():
+    game_id, clients = create_game_with("anna", "ben", "carl")
+    lobby_user, _ = login("dora")
+    game = server.games[game_id]
+    game.update_settings({"publicVisibleDuringGame": False})
+    clients["anna"][0].emit("start_game")
+    game.settings["maxRounds"] = 1
+    game.state = "countdown_next_round"
+    game.currentTimerSeconds = 1
+    lobby_user.get_received()
+    server.tick_all(time.time())
+    assert game.state == "game_ended"
+    lists = events(lobby_user, "public_games_list")
+    assert lists and any(g["id"] == game_id for g in lists[-1]["games"])

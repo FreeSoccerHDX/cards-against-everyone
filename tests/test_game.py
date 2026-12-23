@@ -463,3 +463,80 @@ def test_bot_names_from_list_and_fallback_when_exhausted():
     assert all(n.startswith("🤖 ") for n in names)
     assert {n[2:] for n in names[:len(BOT_NAMES)]} == set(BOT_NAMES)
     assert names[-2:] == ["🤖 Bot 1", "🤖 Bot 2"]
+
+
+# ---------- Bugfixes ----------
+
+def test_no_discard_round_when_game_is_over():
+    game, _, _ = make_game(start=True)
+    game.settings["discardRoundInterval"] = 2
+    game.settings["maxPointsToWin"] = 1
+    game.current_round = 1  # nach dieser Runde stünde eine Wegwerfrunde an
+    submit_all(game)
+    game.choose_winner(game.player_mapping[0], game.czar)
+    game.currentTimerSeconds = 1
+    game.timer_tick()
+    assert game.state == "countdown_next_round"
+    game.currentTimerSeconds = 1
+    game.timer_tick()
+    assert game.state == "game_ended"
+
+
+def test_no_discard_round_after_last_round():
+    game, _, _ = make_game(start=True)
+    game.settings["discardRoundInterval"] = 2
+    game.settings["maxRounds"] = 2
+    game.current_round = 1
+    game.state = "countdown_next_round"
+    game.currentTimerSeconds = 1
+    game.timer_tick()
+    assert game.state == "game_ended"
+
+
+def test_bots_do_not_advance_round_while_all_humans_afk():
+    game, _, _ = make_game(("anna", "ben"))
+    game.add_bot()
+    game.add_bot()
+    game.start_game()
+    game.state = "countdown_next_round"
+    game.mark_player_connection_status("anna", "disconnecting", now=0)
+    game.mark_player_connection_status("ben", "disconnecting", now=0)
+    game.currentTimerSeconds = 1
+    game.timer_tick()
+    # Bot ist Czar (AFK-Spieler werden übersprungen), der andere Bot hat abgegeben
+    # -> es wird auf den Timer gewartet statt sofort weiterzuspringen
+    assert game.state == "choosing_cards"
+    assert game.is_bot(game.czar)
+    assert game.currentTimerSeconds == game.settings["timeToChooseWhiteCards"]
+
+
+def test_bots_do_not_end_discard_round_while_all_humans_afk():
+    game, _, _ = make_game(("anna", "ben"))
+    game.add_bot()
+    game.start_game()
+    game._enter_discard_round()
+    game.mark_player_connection_status("anna", "disconnecting", now=0)
+    game.mark_player_connection_status("ben", "disconnecting", now=0)
+    assert game.currentTimerSeconds == game.settings["discardTime"]
+
+
+def test_czar_leaving_during_winner_choice_picks_random_winner_immediately():
+    game, _, _ = make_game(("anna", "ben", "carl", "dora"), start=True)
+    submit_all(game)
+    assert game.state == "choosing_winner"
+    game.remove_player(game.czar)
+    assert game.state == "countdown_next_round"
+    assert sum(game.scores.values()) + sum(game.saved_scores.values()) == 1
+
+
+def test_submitted_cards_hidden_until_czar_choice():
+    game, _, _ = make_game(("anna", "ben", "carl", "dora"), start=True)
+    first, second = non_czar(game)[:2]
+    game.submit_white_cards(first, list(range(game.current_black_card["num_blanks"])))
+    assert game.get_socket_game_data(second)["submitted_white_cards"] == {first: []}
+    assert game.get_socket_game_data(game.czar)["submitted_white_cards"] == {first: []}
+    # Eigene Abgabe bleibt sichtbar
+    assert game.get_socket_game_data(first)["submitted_white_cards"][first]
+    submit_all(game)
+    data = game.get_socket_game_data(game.czar)
+    assert all(data["submitted_white_cards"][p] for p in non_czar(game))
