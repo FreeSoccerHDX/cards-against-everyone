@@ -2,7 +2,7 @@ services:
   web:
     build: .
     ports:
-      - "3132:5000"
+      - "127.0.0.1:3132:5000"
     volumes:
       - .:/app
     environment:
