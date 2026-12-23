@@ -7,6 +7,7 @@ import secrets
 import time
 import traceback
 mimetypes.add_type('application/manifest+json', '.webmanifest')
+mimetypes.add_type('font/woff2', '.woff2')
 
 from game import Game, BOT_NAME_PREFIX, SETTINGS_SCHEMA
 
