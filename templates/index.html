@@ -2,19 +2,27 @@
 <html lang="de">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0f0e14">
+    <meta name="color-scheme" content="dark light">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="CAE">
     <title>Cards Against Everyone</title>
+    <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
+    <link rel="icon" href="{{ url_for('static', filename='icons/icon-192.png') }}" type="image/png" sizes="192x192">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+    <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/custom-confirm.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/round-history.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/user-settings.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/reactions.css') }}">
-    
+
     <script src="{{ url_for('static', filename='js/socket.io.min-4.8.3.js') }}"></script>
     <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.4/dist/confetti.browser.min.js"></script>
-    
 </head>
-<body>
+<body class="darkmode">
     <!-- Login Screen -->
     {% include '_screen_login.html' %}
 
@@ -30,19 +38,17 @@
     <!-- Game Room Screen -->
     <div id="game-screen" class="screen">
         <div class="container">
-            <div class="header">
+            <div class="header game-header">
                 <h1 id="game-title" class="game-title">Spiel</h1>
-                <button id="leave-game-btn" class="btn-danger">Zurück zur Lobby</button>
+                <button id="leave-game-btn" class="btn-danger btn-small">Zurück zur Lobby</button>
             </div>
 
             <!-- Spiel Lobby -->
             <div id="game-lobby-content" class="hidden">
-                
-                
                 <div class="game-content">
 
                     <!-- Linke Seite: Spieler -->
-                    <div class="players-panel">
+                    <div class="players-panel defaultpanel">
                         <div class="game-actions">
                             <button id="start-game-btn" class="btn-primary btn-large hidden">Spiel starten</button>
                         </div>
@@ -50,15 +56,15 @@
                         <h2>Spieler</h2>
                         <!-- active players -->
                         <div id="players-list"></div>
-                        <button id="add-bot-btn" class="btn-secondary hidden" style="margin-top: 10px;">🤖 Bot hinzufügen</button>
+                        <button id="add-bot-btn" class="btn-secondary btn-block hidden">🤖 Bot hinzufügen</button>
 
                         <!-- spectators -->
-                        <div id="spectators-section" class="hidden" style="margin-top: 20px;">
-                            <h3 style="font-size: 14px; color: #999; margin-bottom: 8px;">Zuschauer</h3>
+                        <div id="spectators-section" class="spectators-section hidden">
+                            <h3 class="subheading">Zuschauer</h3>
                             <div id="spectators-list"></div>
                         </div>
                         <div class="game-link">
-                            <label>Beitrittslink:</label>
+                            <label for="join-link">Beitrittslink</label>
                             <input type="password" id="join-link" readonly>
                             <button id="toggle-link-btn" class="btn-secondary">Anzeigen</button>
                             <button id="copy-link-btn" class="btn-secondary">Kopieren</button>
@@ -68,30 +74,21 @@
                     <!-- Rechte Seite: Einstellungen -->
                     {% include '_game_settings.html' %}
 
-
                 </div>
             </div>
 
             <!-- Spiel Ablauf -->
             <div id="game-play-content" class="hidden">
-                <div class="defaultpanel">
-                    <!-- Game Control Buttons -->
-                    <div id="game-controls" class="game-controls hidden">
-                        <button id="pause-game-btn" class="btn-warning">⏸️ Pausieren</button>
-                        <button id="resume-game-btn" class="btn-success hidden">▶️ Fortsetzen</button>
-                        <button id="reset-lobby-btn" class="btn-secondary">🔄 Zurück zu Einstellungen</button>
-                    </div>
-                    
-                    <!-- Pause Overlay -->
-                    <div id="pause-overlay" class="hidden">
-                        <div class="pause-message">
-                            <h2>⏸️ SPIEL PAUSIERT</h2>
-                            <p>Warte auf den Spielleiter...</p>
+                <div class="play-layout">
+                    <div class="play-main">
+                        <!-- Pause Overlay -->
+                        <div id="pause-overlay" class="hidden" role="status">
+                            <div class="pause-message">
+                                <h2>⏸️ Spiel pausiert</h2>
+                                <p>Warte auf den Spielleiter...</p>
+                            </div>
                         </div>
-                    </div>
-                    
-                    <!-- Aktives Spiel -->
-                    <div class="game-active">
+
                         <!-- Card Czar Info -->
                         <div id="czar-info" class="czar-banner">
                             <span id="czar-text"></span>
@@ -99,62 +96,16 @@
 
                         <!-- Frage-Karte -->
                         <div class="question-card" id="question-card-container">
-                            <div class="card-label">FRAGE</div>
+                            <div class="card-label">Frage</div>
                             <div id="question-text" class="question-text"></div>
                             <div id="timer-display" class="timer-display">
-                                <svg class="timer-circle" width="50" height="50" viewBox="0 0 50 50">
+                                <svg class="timer-circle" width="50" height="50" viewBox="0 0 50 50" aria-hidden="true">
                                     <circle class="timer-circle-bg" cx="25" cy="25" r="22" />
                                     <circle class="timer-circle-progress" cx="25" cy="25" r="22" />
                                 </svg>
                                 <div class="timer-text">
                                     <span id="timer-seconds">0</span>
                                 </div>
-                            </div>
-                        </div>
-
-                        <!-- Punkte -->
-                        <div id="win-score-label" class="win-score-label"></div>
-                        <div id="scores-panel" class="scores-panel defaultpanel"></div>
-
-                        <!-- Special: Karten-Abwerfrunde -->
-                        <div id="discard-round-phase" class="discard-round-phase hidden">
-                            <h1>♻️ WEGWERFRUNDE ♻️</h1>
-                            <p class="discard-round-end" style="text-align: center;">Nächste Runde in <span id="countdown-timer-discard">15</span> Sekunden...</p>
-                            <div class="phase-title" id="cards-needed-discard">Wähle bis zu 3 Karte(n)</div>
-                            <div id="player-hand-discard" class="card-hand"></div>
-                            <button id="submit-discard-btn" class="btn-primary btn-large" disabled>Abwerfen (0/3)</button>
-                        </div>
-
-                        <!-- Antwort-Phase: Spieler wählt Karten -->
-                        <div id="answer-phase" class="hidden">
-                            <div class="phase-title">Wähle <span id="cards-needed">1</span> Karte(n)</div>
-                            <div class="selection-info">
-                                <span id="selection-count">0</span> / <span id="selection-max">1</span> ausgewählt
-                            </div>
-                            <div id="player-hand" class="card-hand"></div>
-                            <button id="submit-answers-btn" class="btn-primary btn-large" disabled>Abgeben</button>
-                        </div>
-
-                        <!-- Waiting-Phase: Czar wartet -->
-                        <div id="czar-waiting-phase" class="hidden">
-                            <div class="waiting-message">
-                                <h3 id="czar-waiting-title">Du bist der Card Czar!</h3>
-                                <p id="czar-waiting-message">Warte, während die anderen Spieler ihre Karten auswählen...</p>
-                                <div id="submission-status"></div>
-                            </div>
-                        </div>
-
-                        <!-- Voting-Phase: Czar wählt Gewinner -->
-                        <div id="voting-phase" class="hidden czarvoting-endtimer">
-                            <div id="voting-phase-title" class="phase-title">Wähle die beste Antwort!</div>
-                            <div style="height:10px; width:100%"></div>
-                            <div id="answer-options-list" class="answer-options"></div>
-                        </div>
-
-                        <!-- Waiting for Czar Vote -->
-                        <div id="waiting-vote-phase" class="hidden">
-                            <div class="waiting-message">
-                                <h3>Warte während die anderen Spieler auswählen...</h3>
                             </div>
                         </div>
 
@@ -165,47 +116,108 @@
                                 <p class="next-round-countdown">Nächste Runde in <span id="countdown-timer">5</span> Sekunden...</p>
                             </div>
                         </div>
+
+                        <!-- Special: Karten-Abwerfrunde -->
+                        <div id="discard-round-phase" class="discard-round-phase hidden">
+                            <h1>♻️ Wegwerfrunde</h1>
+                            <p class="discard-round-end">Nächste Runde in <span id="countdown-timer-discard">15</span> Sekunden...</p>
+                            <div class="phase-title" id="cards-needed-discard">Wähle bis zu 3 Karte(n)</div>
+                            <div id="player-hand-discard" class="card-hand"></div>
+                            <button id="submit-discard-btn" class="btn-primary btn-large sticky-action" disabled>Abwerfen (0/3)</button>
+                        </div>
+
+                        <!-- Antwort-Phase: Spieler wählt Karten -->
+                        <div id="answer-phase" class="hidden">
+                            <div class="phase-head">
+                                <div class="phase-title">Wähle <span id="cards-needed">1</span> Karte(n)</div>
+                                <div class="selection-info">
+                                    <span id="selection-count">0</span> / <span id="selection-max">1</span> ausgewählt
+                                </div>
+                            </div>
+                            <div id="player-hand" class="card-hand"></div>
+                            <button id="submit-answers-btn" class="btn-primary btn-large sticky-action" disabled>Abgeben</button>
+                        </div>
+
+                        <!-- Waiting-Phase: Czar wartet -->
+                        <div id="czar-waiting-phase" class="hidden">
+                            <div class="waiting-message">
+                                <div class="waiting-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                                <h3 id="czar-waiting-title">Du bist der Card Czar!</h3>
+                                <p id="czar-waiting-message">Warte, während die anderen Spieler ihre Karten auswählen...</p>
+                                <div id="submission-status"></div>
+                            </div>
+                        </div>
+
+                        <!-- Voting-Phase: Czar wählt Gewinner -->
+                        <div id="voting-phase" class="hidden czarvoting-endtimer">
+                            <div id="voting-phase-title" class="phase-title">Wähle die beste Antwort!</div>
+                            <div id="answer-options-list" class="answer-options"></div>
+                        </div>
+
+                        <!-- Waiting for Czar Vote -->
+                        <div id="waiting-vote-phase" class="hidden">
+                            <div class="waiting-message">
+                                <div class="waiting-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                                <h3>Warte während die anderen Spieler auswählen...</h3>
+                            </div>
+                        </div>
                     </div>
+
+                    <aside class="play-aside">
+                        <!-- Punkte -->
+                        <div class="scoreboard">
+                            <div class="scoreboard-head">
+                                <h2>Punktestand</h2>
+                                <div id="win-score-label" class="win-score-label"></div>
+                            </div>
+                            <div id="scores-panel" class="scores-panel"></div>
+                        </div>
+
+                        <!-- Game Control Buttons -->
+                        <div id="game-controls" class="game-controls hidden">
+                            <button id="pause-game-btn" class="btn-warning">⏸️ Pausieren</button>
+                            <button id="resume-game-btn" class="btn-success hidden">▶️ Fortsetzen</button>
+                            <button id="reset-lobby-btn" class="btn-secondary">🔄 Zurück zu Einstellungen</button>
+                        </div>
+                    </aside>
                 </div>
             </div>
 
             <!-- Spiel Ende -->
             <!-- Endstand, History-->
             <div id="game-end-content" class="hidden">
-                <div class="defaultpanel">
-                    <div class="game-active">
-                        <div class="game-end-banner">
-                            <h1>🎉 SPIEL VORBEI! 🎉</h1>
-                            <!-- Gewinner -->
-                            <h2><span id="game-winner"></span> hat gewonnen!</h2>
-                            
-                            <!-- Endstand -->
-                            <h3 style="margin-top: 20px;">Endstand:</h3>
-                            <div id="final-scores"></div>
-                            
-                            <!-- Round History -->
-                            <div id="round-history-section" style="margin-top: 40px;">
-                                <h3 style="margin-bottom: 20px;">Spielverlauf</h3>
-                                <div id="round-history-container" class="round-history-container"></div>
-                            </div>
-                            
-                            <!-- Zurück zur Lobby -->
-                            <button id="back-to-lobby-btn" class="btn-primary btn-large">Zurück zur Lobby</button>
+                <div class="game-active">
+                    <div class="game-end-banner">
+                        <h1>🎉 Spiel vorbei! 🎉</h1>
+                        <!-- Gewinner -->
+                        <h2><span id="game-winner"></span> hat gewonnen!</h2>
+
+                        <!-- Endstand -->
+                        <h3 class="subheading">Endstand</h3>
+                        <div id="final-scores"></div>
+
+                        <!-- Round History -->
+                        <div id="round-history-section" class="round-history-section">
+                            <h3 class="subheading">Spielverlauf</h3>
+                            <div id="round-history-container" class="round-history-container"></div>
                         </div>
+
+                        <!-- Zurück zur Lobby -->
+                        <button id="back-to-lobby-btn" class="btn-primary btn-large sticky-action">Zurück zur Lobby</button>
                     </div>
                 </div>
             </div>
         </div>
     </div>
 
-    <div id="notification" class="notification"></div>
+    <div id="notification" class="notification" role="status" aria-live="polite"></div>
 
     <!-- Verbindung verloren -->
-    <div id="connection-banner" class="connection-banner hidden">⚠️ Verbindung unterbrochen – verbinde neu...</div>
+    <div id="connection-banner" class="connection-banner hidden" role="alert">⚠️ Verbindung unterbrochen – verbinde neu...</div>
 
     <!-- Sitzung in anderem Tab geöffnet -->
     <div id="session-taken-over-overlay" class="session-overlay hidden">
-        <div class="session-overlay-box">
+        <div class="session-overlay-box" role="dialog" aria-modal="true">
             <h2>In anderem Tab geöffnet</h2>
             <p>Das Spiel läuft jetzt in einem anderen Tab oder Fenster.</p>
             <button id="session-take-back-btn" class="btn-primary btn-large">Hier weiterspielen</button>
@@ -215,12 +227,12 @@
     <!-- Custom Confirm Dialog -->
     {% include '_custom_confirm_dialog.html' %}
 
-    <p id="ping" class="ping"></p>
-    <button id="user-settings-button" class="user-settings-button">⚙</button>
+    <p id="ping" class="ping" aria-hidden="true"></p>
+    <button id="user-settings-button" class="user-settings-button" aria-label="Benutzereinstellungen" title="Einstellungen">⚙</button>
 
     <!-- User Settings Modal -->
     {% include '_modal_usersettings.html' %}
-    
+
     <script src="{{ url_for('static', filename='js/custom-confirm.js') }}"></script>
     <script src="{{ url_for('static', filename='js/player-colors.js') }}"></script>
     <script src="{{ url_for('static', filename='js/game-settings.js') }}"></script>
