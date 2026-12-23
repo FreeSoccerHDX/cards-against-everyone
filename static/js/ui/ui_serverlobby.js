@@ -9,19 +9,15 @@ const currentUsernameDisplay = document.getElementById('current-username');
 const publicGamesDiv = document.getElementById('public-games');
 
 const gameSearchInput = document.getElementById('game-search-input');
+gameSearchInput.enterKeyHint = 'search';
 gameSearchInput.addEventListener('input', () => {
-    const filter = gameSearchInput.value.toLowerCase();
-    const gameCards = publicGamesDiv.getElementsByClassName('game-card');
-    Array.from(gameCards).forEach(card => {
-        const gameName = card.querySelector('h3').textContent.toLowerCase();
-        if (gameName.includes(filter)) {
-            card.style.display = '';
-        } else {
-            card.style.display = 'none';
-        }
-    });
-
     displayPublicGames();
+});
+// Enter schließt auf dem Handy die Tastatur
+gameSearchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+        gameSearchInput.blur();
+    }
 });
 
 
@@ -38,21 +34,23 @@ function getGameLobbys() {
 var lastSavedGames = [];
 
 function displayPublicGames(_games) {
-    if(_games !== undefined) {
+    if(Array.isArray(_games)) {
         lastSavedGames = _games;
     }
     
     let filteredGames = lastSavedGames;
     
-    const filter = gameSearchInput.value.toLowerCase();
+    const filter = gameSearchInput.value.trim().toLowerCase();
     if (filter) {
         filteredGames = lastSavedGames.filter(game => 
-            (game.name.toLowerCase().includes(filter) || game.is_pending)
+            (String(game.name).toLowerCase().includes(filter) || game.is_pending)
         );
     }
 
     if (!filteredGames || filteredGames.length === 0) {
-        publicGamesDiv.innerHTML = '<p class="empty-message">Keine öffentlichen Spiele verfügbar</p>';
+        publicGamesDiv.innerHTML = filter && lastSavedGames.length > 0
+            ? '<p class="empty-message">Keine Spiele gefunden</p>'
+            : '<p class="empty-message">Keine öffentlichen Spiele verfügbar</p>';
         return;
     }
     
@@ -68,12 +66,21 @@ function displayPublicGames(_games) {
         card.innerHTML = `
             <h3>${escapeHtml(game.name)} ${gameStarted ? '(Laufendes Spiel)' : ''}</h3>
             <div class="game-info">
-                <span>👥 ${game.players} Spieler</span>
+                <span>👥 ${escapeHtml(game.players)} Spieler</span>
                 ${game.has_password ? '<span class="lock-icon">🔒</span>' : ''}
             </div>
         `;
+        // Per Tastatur erreichbar machen
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
         card.addEventListener('click', () => {
             window.ui.showJoinGameModal(game);
+        });
+        card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                window.ui.showJoinGameModal(game);
+            }
         });
         publicGamesDiv.appendChild(card);
     });
@@ -105,6 +112,7 @@ logoutBtn.addEventListener('click', async () => {
         window.currentUsername = null;
         
         // Gehe zu Username-Screen
+        window.ui.hideAllModals();
         window.ui.showLoginScreen();
         usernameInput.value = '';
         usernameError.textContent = '';

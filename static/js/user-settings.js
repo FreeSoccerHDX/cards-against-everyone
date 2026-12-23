@@ -12,41 +12,49 @@ const soundRoundEndTicking = new Audio('/static/sounds/round_end_tick.mp3');
 const soundGameFinished = new Audio('/static/sounds/game_finished.mp3');
 
 
-var currentVolume = localStorage.getItem("volume") || 50;
+// Gespeicherten Wert auf 0-100 begrenzen (ungültiger Wert würde audio.volume = NaN werfen)
+function parseVolume(value) {
+    const volume = parseInt(value, 10);
+    return Number.isNaN(volume) ? 50 : Math.min(100, Math.max(0, volume));
+}
 
-outputVolumeValue.textContent = currentVolume;
-sliderVolume.value = currentVolume;
+var currentVolume = parseVolume(safeStorage.get("volume"));
 
-soundGameStart.volume = currentVolume / 100;
-soundRoundStart.volume = currentVolume / 100;
-soundRoundEndTicking.volume = currentVolume / 100;
-soundGameFinished.volume = currentVolume / 100;
-
-sliderVolume.addEventListener("input", (event) => {
-    const value = parseInt(event.target.value, 10);
-    outputVolumeValue.textContent = value;
-
-    currentVolume = value;
-    localStorage.setItem("volume", currentVolume);
+function applyVolume() {
+    outputVolumeValue.textContent = currentVolume;
     soundGameStart.volume = currentVolume / 100;
     soundRoundStart.volume = currentVolume / 100;
     soundRoundEndTicking.volume = currentVolume / 100;
     soundGameFinished.volume = currentVolume / 100;
+}
+
+sliderVolume.value = currentVolume;
+applyVolume();
+
+sliderVolume.addEventListener("input", (event) => {
+    currentVolume = parseVolume(event.target.value);
+    safeStorage.set("volume", currentVolume);
+    applyVolume();
 });
+
+function playSound(sound) {
+    sound.currentTime = 0;
+    // play() wird abgelehnt, solange der Nutzer noch nicht mit der Seite interagiert hat
+    const result = sound.play();
+    if (result && result.catch) {
+        result.catch(() => {});
+    }
+}
 
 window.socket.on('sound_event', (name) => {
     if (name === 'game_start') {
-        soundGameStart.currentTime = 0;
-        soundGameStart.play();
+        playSound(soundGameStart);
     } else if (name === 'round_start') {
-        soundRoundStart.currentTime = 0;
-        soundRoundStart.play();
+        playSound(soundRoundStart);
     } else if (name === 'round_end_tick') {
-        soundRoundEndTicking.currentTime = 0;
-        soundRoundEndTicking.play();
+        playSound(soundRoundEndTicking);
     } else if (name === 'game_finished') {
-        soundGameFinished.currentTime = 0;
-        soundGameFinished.play();
+        playSound(soundGameFinished);
         showConfetti();
     }
 });
@@ -64,10 +72,10 @@ userSettingsClose.addEventListener('click', () => {
 darkModeToggle.style.display = 'none';
 
 // Load dark mode setting from localStorage, default to true if not set
-let darkModeEnabled = localStorage.getItem('darkMode');
+let darkModeEnabled = safeStorage.get('darkMode');
 if (darkModeEnabled === null) {
     darkModeEnabled = 'true';
-    localStorage.setItem('darkMode', 'true');
+    safeStorage.set('darkMode', 'true');
 }
 darkModeToggle.checked = darkModeEnabled === 'true';
 if (darkModeToggle.checked) {
@@ -80,10 +88,10 @@ if (darkModeToggle.checked) {
 darkModeToggle.addEventListener('change', function() {
     if (darkModeToggle.checked) {
         document.body.classList.add('darkmode');
-        localStorage.setItem('darkMode', 'true');
+        safeStorage.set('darkMode', 'true');
     } else {
         document.body.classList.remove('darkmode');
-        localStorage.setItem('darkMode', 'false');
+        safeStorage.set('darkMode', 'false');
     }
 });
 
@@ -116,16 +124,26 @@ function randomInRange(min, max) {
 }
 
 
+var confettiInterval = null;
 function showConfetti() {
+    // Konfetti-Bibliothek kommt vom CDN und kann fehlen (offline, Blocker)
+    if (typeof confetti !== 'function') {
+        return;
+    }
+    // Laufende Animation nicht doppelt starten
+    clearInterval(confettiInterval);
+
     var duration = 10 * 1000;
     var animationEnd = Date.now() + duration;
     var defaults = { startVelocity: 30, spread: 360, ticks: 60, zIndex: 0 };
 
-    var interval = setInterval(function() {
+    confettiInterval = setInterval(function() {
         var timeLeft = animationEnd - Date.now();
 
         if (timeLeft <= 0) {
-            return clearInterval(interval);
+            clearInterval(confettiInterval);
+            confettiInterval = null;
+            return;
         }
 
         var particleCount = 50 * (timeLeft / duration);

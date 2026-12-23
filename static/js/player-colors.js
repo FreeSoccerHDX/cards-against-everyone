@@ -1,5 +1,6 @@
 // Player Color System
-const playerColors = {};
+// Ohne Prototyp: Namen wie "constructor" oder "__proto__" würden sonst geerbte Werte liefern
+const playerColors = Object.create(null);
 
 const playerNameColors = [
   { background: "#195f9cff", text: "#FFFFFF" }, // Blau

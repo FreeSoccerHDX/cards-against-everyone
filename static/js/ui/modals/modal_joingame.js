@@ -29,6 +29,11 @@ function showJoinGameModal(game) {
     }
 
     showModal(joinGameModal);
+
+    // Passwortfeld direkt fokussieren (nicht auf Touch-Geräten wegen der Tastatur)
+    if (game.has_password && !isTouchDevice) {
+        joinPasswordInput.focus();
+    }
 }
 
 function hideJoinGameModal() {
@@ -40,11 +45,17 @@ function hideJoinGameModal() {
     // Passwortfeld zurücksetzen
     joinPasswordGroup.classList.add('hidden');
     joinPasswordInput.value = '';
+
+    selectedGameForJoin = null;
 }
 
 
 
-joinGameConfirm.addEventListener('click', () => {
+function submitJoinGame() {
+    // Kein Spiel ausgewählt (Modal schon geschlossen, Doppelklick)
+    if (!selectedGameForJoin) {
+        return;
+    }
     const password = joinPasswordInput.value.trim();
     const isSpectator = joinAsSpectatorCheckbox.checked;
     
@@ -54,16 +65,26 @@ joinGameConfirm.addEventListener('click', () => {
         is_spectator: isSpectator
     });
 
-    selectedGameForJoin = null;
-    
-    
     window.ui.hideJoinGameModal();
+}
+
+joinGameConfirm.addEventListener('click', submitJoinGame);
+
+// Enter im Passwortfeld tritt bei
+joinPasswordInput.enterKeyHint = 'go';
+joinPasswordInput.setAttribute('autocomplete', 'off');
+joinPasswordInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        submitJoinGame();
+    }
 });
 
 joinGameCancel.addEventListener('click', () => {
     window.ui.hideJoinGameModal();
-    selectedGameForJoin = null;
 });
+
+window.ui.setModalCloser(joinGameModal, hideJoinGameModal);
 
 window.ui.showJoinGameModal = showJoinGameModal;
 window.ui.hideJoinGameModal = hideJoinGameModal;
