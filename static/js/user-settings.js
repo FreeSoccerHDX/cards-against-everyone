@@ -156,7 +156,8 @@ function showConfetti() {
 
     var duration = 10 * 1000;
     var animationEnd = Date.now() + duration;
-    var defaults = { startVelocity: 30, spread: 360, ticks: 60, zIndex: 0 };
+    // Über Header und Sticky-Buttons, unter Toasts (z-index 2000)
+    var defaults = { startVelocity: 30, spread: 360, ticks: 60, zIndex: 1500 };
 
     confettiInterval = setInterval(function() {
         var timeLeft = animationEnd - Date.now();

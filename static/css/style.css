@@ -1849,7 +1849,8 @@ input[type="range"] {
     overscroll-behavior: contain;
 }
 
-.custom-confirm-overlay { z-index: 10000; }
+/* Über normalen Modals, aber unter Toasts, Verbindungsbanner und Session-Overlay */
+.custom-confirm-overlay { z-index: 1100; }
 
 .modal.active,
 .custom-confirm-overlay.active {
