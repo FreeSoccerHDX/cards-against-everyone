@@ -4,6 +4,82 @@ window.currentGameData = null;
 var currentHand = [];
 var selectedCards = [];
 
+// Lokaler Zustand, der pro Runde zurückgesetzt wird
+var currentRoundKey = null;         // erkennt Rundenwechsel (auch nach Reconnect/Reset)
+var lastRenderedHandSignature = null; // Hand nur neu aufbauen, wenn sie sich geändert hat
+var pendingAnswerSubmitKey = null;  // Abgabe gesendet, Server hat sie noch nicht bestätigt
+var pendingDiscardSubmit = false;   // Abwerfen gesendet, Antwort steht noch aus
+var lastAnnouncedResultKey = null;  // Rundengewinner nur einmal pro Runde ankündigen
+
+// Ersetzt die Lücken einer (escapten) Frage durch die escapten Antworten
+function fillBlanks(text, answers, className) {
+    let filled = escapeHtml(text || '');
+    (answers || []).forEach(answer => {
+        filled = filled.replace('_____', `<strong class="${className}">${escapeHtml(answer)}</strong>`);
+    });
+    return filled;
+}
+
+// Karten/Optionen per Tastatur (Enter/Leertaste) auswählbar machen
+function makeActivatable(el, onActivate) {
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    el.addEventListener('click', onActivate);
+    el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onActivate();
+        }
+    });
+}
+
+function getRoundKey(game) {
+    let phase = 'play';
+    if (game.state === 'lobby' || game.state === 'game_ended') phase = game.state;
+    else if (game.state === 'special_discard_round') phase = 'discard';
+    return `${game.game_id}:${phase}:${game.current_round}`;
+}
+
+// Setzt Kartenauswahl usw. zurück, sobald eine neue Runde / ein neues Spiel beginnt
+function syncRoundState(game) {
+    const key = getRoundKey(game);
+    if (key === currentRoundKey) {
+        return;
+    }
+    currentRoundKey = key;
+    selectedCards = [];
+    selectedDiscardCardsIDs = [];
+    currentHand = [];
+    lastRenderedHandSignature = null;
+    pendingAnswerSubmitKey = null;
+    pendingDiscardSubmit = false;
+}
+
+// Komplett aufräumen, z.B. beim Verlassen des Spiels
+function resetLocalGameState() {
+    window.currentGameData = null;
+    currentRoundKey = null;
+    selectedCards = [];
+    selectedDiscardCardsIDs = [];
+    currentHand = [];
+    lastRenderedHandSignature = null;
+    pendingAnswerSubmitKey = null;
+    pendingDiscardSubmit = false;
+    lastAnnouncedResultKey = null;
+    playerHand.innerHTML = '';
+    playerHandDiscard.innerHTML = '';
+    answerOptionsList.innerHTML = '';
+    pauseOverlay.classList.add('hidden');
+    stopRoundEndTicking();
+}
+
+function stopRoundEndTicking() {
+    if (typeof soundRoundEndTicking !== 'undefined') {
+        soundRoundEndTicking.pause();
+        soundRoundEndTicking.currentTime = 0;
+    }
+}
+
 // ########################################
 //
 //             Game Universal Elements
@@ -85,7 +161,15 @@ const selectionMax = document.getElementById('selection-max');
 const playerHand = document.getElementById('player-hand');
 const submitAnswersBtn = document.getElementById('submit-answers-btn');
 submitAnswersBtn.addEventListener('click', () => {
-    socket.emit('submit_answers', { answer_indices: selectedCards });
+    const game = window.currentGameData;
+    // Doppelklick / Abgabe während Pause oder mit unvollständiger Auswahl verhindern
+    if (!game || game.paused || pendingAnswerSubmitKey !== null || !game.current_black_card ||
+            selectedCards.length !== game.current_black_card.num_blanks) {
+        return;
+    }
+    pendingAnswerSubmitKey = currentRoundKey;
+    submitAnswersBtn.disabled = true;
+    socket.emit('submit_answers', { answer_indices: selectedCards.slice() });
     answerPhase.classList.add('hidden');
     waitingVotePhase.classList.remove('hidden');
 });
@@ -117,13 +201,30 @@ const playerHandDiscard = document.getElementById('player-hand-discard');
 const submitDiscardBtn = document.getElementById('submit-discard-btn');
 var selectedDiscardCardsIDs = [];
 submitDiscardBtn.addEventListener('click', () => {
-    socket.emit('submit_discard_cards', { card_ids: selectedDiscardCardsIDs });
-    
+    const game = window.currentGameData;
+    if (!game || game.paused || pendingDiscardSubmit) {
+        return;
+    }
+    pendingDiscardSubmit = true;
+    submitDiscardBtn.disabled = true;
+    socket.emit('submit_discard_cards', { card_ids: selectedDiscardCardsIDs.slice() });
 });
 socket.on("cards_discarded", (data) => {
     window.currentGameData = data.game;
     selectedDiscardCardsIDs = [];
+    pendingDiscardSubmit = false;
     updateGameRoom(data.game);
+});
+
+// Bei Serverfehlern ausstehende Abgaben freigeben (bei submit_answers folgt ein game_state_update)
+socket.on('error', () => {
+    pendingAnswerSubmitKey = null;
+    if (pendingDiscardSubmit) {
+        pendingDiscardSubmit = false;
+        if (window.currentGameData && window.currentGameData.state === 'special_discard_round') {
+            update_discardButton();
+        }
+    }
 });
 
 
@@ -174,17 +275,23 @@ socket.on('player_joined', (data) => {
 socket.on('player_status_changed', (data) => {
     // Update Creator falls vorhanden (könnte sich durch Disconnects geändert haben)
     //console.error("unhandled player_status_changed:", data);
-    if(window.currentGameData != null) {
-        window.currentGameData.player_status[data.username] = data.status;
-        updateLobbyPlayerList(window.currentGameData);
-        update_scores(window.currentGameData);
+    const game = window.currentGameData;
+    if(game != null) {
+        game.player_status = game.player_status || {};
+        game.player_status[data.username] = data.status;
+        updateLobbyPlayerList(game);
+        update_scores(game);
+        // Zähler "Zurück zur Lobby (x/y)" hängt vom Verbindungsstatus ab
+        if (game.state === 'game_ended') {
+            update_backToLobbyButton(game);
+        }
     }
 });
 
 // Spieler kicked from the game
 socket.on('kicked_from_game', (data) => {
     showNotification(data.message, 'error');
-    window.currentGameData = null;
+    resetLocalGameState();
     window.ui.showServerLobby();
 });
 
@@ -201,51 +308,40 @@ socket.on('player_left', (data) => {
 
 // Pause/Resume Events
 socket.on('game_paused', (data) => {
+    if (!window.currentGameData) return;
     window.currentGameData.paused = true;
     update_pauseOverlay(true);
     updateTimerDisplay(data.time_left, data.max_time);
-
-    //pauseOverlay.style.display = 'flex';
-    //pauseGameBtn.style.display = 'none';
-    //resumeGameBtn.style.display = (window.currentGameData.owner == window.currentUsername) ? 'inline-block' : 'none';
+    showNotification('Spiel pausiert', 'info');
 });
 
 socket.on('game_resumed', (data) => {
+    if (!window.currentGameData) return;
     window.currentGameData.paused = false;
     update_pauseOverlay(false);
     updateTimerDisplay(data.time_left, data.max_time);
-    //pauseOverlay.style.display = 'none';
-    //pauseGameBtn.style.display = (window.currentGameData.owner == window.currentUsername) ? 'inline-block' : 'none';
-    //resumeGameBtn.style.display = 'none';
+    showNotification('Spiel fortgesetzt', 'success');
 });
 
+// Overlay und Buttons immer auf den aktuellen Pause-Zustand setzen (Benachrichtigungen nur bei den Events oben)
 function update_pauseOverlay(paused) {
-    if(pauseOverlay.classList.contains('hidden') && !paused) {
-        return;
-    }
+    const game = window.currentGameData;
+    const isOwner = !!game && game.owner == window.currentUsername;
 
     pauseOverlay.classList.toggle('hidden', !paused);
-    pauseGameBtn.classList.toggle('hidden', paused || (window.currentGameData.owner != window.currentUsername));
-    resumeGameBtn.classList.toggle('hidden', !paused || (window.currentGameData.owner != window.currentUsername));
+    pauseGameBtn.classList.toggle('hidden', paused || !isOwner);
+    resumeGameBtn.classList.toggle('hidden', !paused || !isOwner);
 
-    if(paused) {
-        // Deaktiviere alle Interaktionen
-        submitAnswersBtn.disabled = true;
-        const cards = document.querySelectorAll('.card');
-        cards.forEach(card => card.style.pointerEvents = 'none');
-        const answerOptions = document.querySelectorAll('.answer-option');
-        answerOptions.forEach(option => option.style.pointerEvents = 'none');
-        
-        showNotification('Spiel pausiert', 'info');
-    } else {
-        // Aktiviere Interaktionen wieder
-        submitAnswersBtn.disabled = selectedCards.length === 0;
-        const cards = document.querySelectorAll('.card');
-        cards.forEach(card => card.style.pointerEvents = 'auto');
-        const answerOptions = document.querySelectorAll('.answer-option');
-        answerOptions.forEach(option => option.style.pointerEvents = 'auto');
-        
-        showNotification('Spiel fortgesetzt', 'success');
+    // Interaktionen im Spielbereich sperren (die Auswahl-Funktionen prüfen paused zusätzlich)
+    gamePlayContent.querySelectorAll('.answer-card, .discard-card, .answer-option, .reaction-button').forEach(el => {
+        el.style.pointerEvents = paused ? 'none' : '';
+    });
+
+    if (game && game.state === 'choosing_cards' && game.current_black_card) {
+        updateSelectionUI();
+    }
+    if (game && game.state === 'special_discard_round') {
+        update_discardButton();
     }
 }
 
@@ -265,19 +361,22 @@ socket.on('game_created', (game) => {
 
 
 function updateTimerDisplay(timeLeft, maxTime) {
-    
-    if(window.currentGameData.state == 'special_discard_round') {
-        countdownTimerDiscard.innerHTML = timeLeft;
+    const game = window.currentGameData;
+    // Timer-Sync kann nach dem Verlassen des Spiels noch ankommen
+    if (!game) return;
+
+    if(game.state == 'special_discard_round') {
+        countdownTimerDiscard.textContent = Math.max(0, timeLeft);
     }
 
-    if(window.currentGameData.state == "choosing_winner") {
-        if(window.currentGameData.winner_chosen) {
+    if(game.state == "choosing_winner") {
+        if(game.winner_chosen && maxTime > 0) {
             let maxTimeD = 1.0 * maxTime;
             let timeLeftD = 1.0 * timeLeft;
             let percentLeft = 10+100-(timeLeftD / maxTimeD) * 100;
-            document.querySelector('.czarvoting-endtimer').style.setProperty('--progress', `${percentLeft}%`);
+            votingPhase.style.setProperty('--progress', `${percentLeft}%`);
         } else {
-            document.querySelector('.czarvoting-endtimer').style.setProperty('--progress', `0%`);
+            votingPhase.style.setProperty('--progress', `0%`);
         }
     }
 
@@ -289,24 +388,27 @@ function updateTimerDisplay(timeLeft, maxTime) {
         return;
     }
 
-    if(window.currentGameData.state == "countdown_next_round") {
+    if(game.state == "countdown_next_round") {
         countdownTimer.classList.remove('hidden');
         countdownTimer.textContent = timeLeft;
         return;
     }
+    // Kreis-Timer nur in den Spielphasen mit Frage-Karte
+    if (game.state !== 'choosing_cards' && game.state !== 'choosing_winner') {
+        return;
+    }
     timerDisplay.classList.remove('hidden');
-    
-    
-    const timerSeconds = document.getElementById('timer-seconds');
-    const timerCircle = document.querySelector('.timer-circle-progress');
-    const timerText = document.querySelector('.timer-text');
-    
+
+    const timerCircle = timerDisplay.querySelector('.timer-circle-progress');
+    const timerText = timerDisplay.querySelector('.timer-text');
+    if (!timerCircle || !timerText) return;
+
     // Update Zahl
     timerSeconds.textContent = timeLeft;
-    
+
     // Berechne Prozentsatz für Kreis (r=22 für kleineren Kreis)
     const circumference = 2 * Math.PI * 22;
-    const progress = timeLeft / maxTime;
+    const progress = maxTime > 0 ? Math.min(1, timeLeft / maxTime) : 0;
     const offset = circumference * (1 - progress);
     
     timerCircle.style.strokeDashoffset = offset;
@@ -315,7 +417,7 @@ function updateTimerDisplay(timeLeft, maxTime) {
     timerCircle.classList.remove('warning', 'danger');
     timerText.classList.remove('danger');
     
-    const percentLeft = (timeLeft / maxTime) * 100;
+    const percentLeft = progress * 100;
     
     if (percentLeft <= 20 || timeLeft <= 10) {
         // Rot: Weniger als 20% oder 10 Sekunden
@@ -362,57 +464,72 @@ function markIfNewCard(cardEl, index, game) {
 }
 
 function toggleCardSelection(index, cardEl) {
-    // Blockiere während Pause
-    //console.log("toggleCardSelection", index);
-    if (window.currentGameData.paused) {
+    // Blockiere während Pause / nach der Abgabe
+    const game = window.currentGameData;
+    if (!game || game.paused || game.state !== 'choosing_cards' || pendingAnswerSubmitKey !== null) {
         return;
     }
-    
+    const numBlanks = (game.current_black_card && game.current_black_card.num_blanks) || 1;
+
     const selectedIndex = selectedCards.indexOf(index);
-    
+
     if (selectedIndex > -1) {
         // Deselect
         selectedCards.splice(selectedIndex, 1);
-        cardEl.classList.remove('selected');
-        cardEl.querySelector('.selection-number')?.remove();
     } else {
-        // Select
-        let currentQuestion = window.currentGameData.current_black_card;
-        // if already max selected, remove oldest selection
-        if (selectedCards.length >= currentQuestion.num_blanks) {
-            const oldestIndex = selectedCards.shift();
-            const oldestCardEl = document.querySelector(`.answer-card[data-index="${oldestIndex}"]`);
-            if (oldestCardEl) {
-                oldestCardEl.classList.remove('selected');
-                oldestCardEl.querySelector('.selection-number')?.remove();
-            }
+        // Select - if already max selected, remove oldest selection
+        if (selectedCards.length >= numBlanks) {
+            selectedCards.shift();
         }
+        selectedCards.push(index);
+    }
 
-        if (selectedCards.length < currentQuestion.num_blanks) {
-            selectedCards.push(index);
-            cardEl.classList.add('selected');
-            
-            const numberBadge = document.createElement('div');
-            numberBadge.className = 'selection-number';
-            numberBadge.textContent = selectedCards.length;
-            cardEl.appendChild(numberBadge);
+    syncHandSelection();
+    updateSelectionUI();
+
+    // Mobil: Abgabe-Button sichtbar machen, sobald die Auswahl vollständig ist
+    if (selectedCards.length === numBlanks) {
+        const rect = submitAnswersBtn.getBoundingClientRect();
+        if (rect.bottom > window.innerHeight || rect.top < 0) {
+            submitAnswersBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
     }
-    
-    updateSelectionUI();
+}
+
+// Markierung und Reihenfolge-Nummern der ausgewählten Karten an selectedCards anpassen
+function syncHandSelection() {
+    playerHand.querySelectorAll('.answer-card').forEach(card => {
+        const index = parseInt(card.dataset.index);
+        const position = selectedCards.indexOf(index);
+        let badge = card.querySelector('.selection-number');
+        card.classList.toggle('selected', position > -1);
+        card.setAttribute('aria-pressed', position > -1 ? 'true' : 'false');
+        if (position > -1) {
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.className = 'selection-number';
+                card.appendChild(badge);
+            }
+            badge.textContent = position + 1;
+        } else if (badge) {
+            badge.remove();
+        }
+    });
 }
 
 
 function updateSelectionUI() {
     selectionCount.textContent = selectedCards.length;
-    
-    let currentQuestion = window.currentGameData.current_black_card;
-    const isComplete = selectedCards.length === currentQuestion.num_blanks;
-    submitAnswersBtn.disabled = !isComplete;
+
+    const game = window.currentGameData;
+    let currentQuestion = (game && game.current_black_card) || {};
+    const numBlanks = currentQuestion.num_blanks || 1;
+    const isComplete = selectedCards.length === numBlanks;
+    submitAnswersBtn.disabled = !isComplete || !game || game.paused || pendingAnswerSubmitKey !== null;
     
     // Update button text with count and icon
     const icon = isComplete ? '✓' : '✗';
-    submitAnswersBtn.textContent = `${icon} Abgabe (${selectedCards.length}/${currentQuestion.num_blanks})`;
+    submitAnswersBtn.textContent = `${icon} Abgabe (${selectedCards.length}/${numBlanks})`;
     
     // Update button class based on completion
     if (isComplete) {
@@ -422,16 +539,6 @@ function updateSelectionUI() {
         submitAnswersBtn.classList.add('submit-incomplete');
         submitAnswersBtn.classList.remove('submit-complete');
     }
-    
-    // Update numbers on selected cards
-    document.querySelectorAll('.answer-card.selected').forEach(card => {
-        const index = parseInt(card.dataset.index);
-        const position = selectedCards.indexOf(index) + 1;
-        const badge = card.querySelector('.selection-number');
-        if (badge) {
-            badge.textContent = position;
-        }
-    });
 }
 
 function displayState(game) {
@@ -475,13 +582,15 @@ function updateGameState_Lobby(game) {
     updateLobbyPlayerList(game);
     update_settingsLobby(game);
     update_joinlink(game);
+    // Reset während einer Pause / eines laufenden Countdowns
+    pauseOverlay.classList.add('hidden');
+    stopRoundEndTicking();
 }
 
 function updateGameState_ChoosingCards(game) {
     displayState(game);
     // need: czar, owner, question, timer, hand (if not spectator), player(-status), gamesettings(max punkte, max runden)
     update_ownerControls(game);
-    update_pauseOverlay(game.paused);
     update_titleLobby(game);
     update_czarInfo(game);
     update_question(game);
@@ -491,12 +600,18 @@ function updateGameState_ChoosingCards(game) {
     questionText.classList.remove('winner-flip');
     votingPhase.classList.add('hidden');
 
+    const submitted = game.submitted_white_cards || {};
     if(game.czar == window.currentUsername || !isPlayingThisRound(game)) {
         answerPhase.classList.add('hidden');
         waitingVotePhase.classList.add('hidden');
-        update_czarDeliveryInfo(Object.keys(game.submitted_white_cards).length, game.active_players.filter(p => p !== game.czar).length);
+        update_czarDeliveryInfo(Object.keys(submitted).length, game.active_players.filter(p => p !== game.czar).length);
     } else {
-        if(window.currentUsername in game.submitted_white_cards) {
+        if(window.currentUsername in submitted) {
+            pendingAnswerSubmitKey = null;
+            answerPhase.classList.add('hidden');
+            waitingVotePhase.classList.remove('hidden');
+        } else if (pendingAnswerSubmitKey === currentRoundKey) {
+            // Abgabe ist unterwegs -> ältere Updates sollen die Hand nicht wieder einblenden
             answerPhase.classList.add('hidden');
             waitingVotePhase.classList.remove('hidden');
         } else {
@@ -506,13 +621,13 @@ function updateGameState_ChoosingCards(game) {
         }
     }
     resultPhase.classList.add('hidden');
+    update_pauseOverlay(game.paused);
 }
 
 function updateGameState_ChoosingWinner(game) {
     displayState(game);
     // need: czar, owner, question, answer-options, timer, player(-status), gamesettings(max punkte, max runden),
     update_ownerControls(game);
-    update_pauseOverlay(game.paused);
     update_titleLobby(game);
     update_czarInfo(game);
     update_question(game);
@@ -522,18 +637,20 @@ function updateGameState_ChoosingWinner(game) {
 
     selectedCards = [];
     currentHand = [];
+    lastRenderedHandSignature = null;
+    pendingAnswerSubmitKey = null;
 
     answerPhase.classList.add('hidden');
     czarWaitingMessage.classList.add('hidden');
     waitingVotePhase.classList.add('hidden');
     resultPhase.classList.add('hidden');
+    update_pauseOverlay(game.paused);
 }
 
 function updateGameState_CountdownNextRound(game) {
     displayState(game);
     // need: czar, owner, question, winning-answer, timer, player(-status), gamesettings(max punkte, max runden),
     update_ownerControls(game);
-    update_pauseOverlay(game.paused);
     update_titleLobby(game);
     update_czarInfo(game);
     update_question(game);
@@ -546,9 +663,9 @@ function updateGameState_CountdownNextRound(game) {
     waitingVotePhase.classList.add('hidden');
     selectedCards = [];
     selectedDiscardCardsIDs = [];
+    update_pauseOverlay(game.paused);
 
-    soundRoundEndTicking.pause();
-    soundRoundEndTicking.currentTime = 0;
+    stopRoundEndTicking();
 }
 
 function updateGameState_SpecialDiscardRound(game) {
@@ -562,6 +679,7 @@ function updateGameState_SpecialDiscardRound(game) {
     update_scores(game);
     update_discardPlayerHands(game);
     update_timer(game);
+    update_pauseOverlay(game.paused);
 }
 
 function update_discardPlayerHands(game) {
@@ -570,9 +688,15 @@ function update_discardPlayerHands(game) {
         currentHand = game.currentPlayerCards;
     }
 
+    // Auswahl verwerfen, falls sie nicht mehr zur Hand passt
+    selectedDiscardCardsIDs = selectedDiscardCardsIDs.filter(index => index < currentHand.length);
+
     playerHandDiscard.innerHTML = '';
 
-    const alreadyDiscarded = window.currentUsername in game.submitted_white_cards;
+    const alreadyDiscarded = window.currentUsername in (game.submitted_white_cards || {});
+    if (alreadyDiscarded) {
+        pendingDiscardSubmit = false;
+    }
     const newCardsCount = game.currentPlayerNewCards || 0;
 
     currentHand.forEach((card, index) => {
@@ -592,7 +716,7 @@ function update_discardPlayerHands(game) {
         if (selectedDiscardCardsIDs.includes(index)) {
             cardEl.classList.add('selected');
         }
-        cardEl.addEventListener('click', () => toggleDiscardCardSelection(index, cardEl));
+        makeActivatable(cardEl, () => toggleDiscardCardSelection(index, cardEl));
 
         playerHandDiscard.appendChild(cardEl);
     });
@@ -601,7 +725,7 @@ function update_discardPlayerHands(game) {
     const playing = isPlayingThisRound(game);
 
     if (!playing) {
-        cardsNeededDiscard.textContent = game.spectators.includes(window.currentUsername) ? "Du schaust zu." : "Du steigst in der nächsten Runde ein.";
+        cardsNeededDiscard.textContent = (game.spectators || []).includes(window.currentUsername) ? "Du schaust zu." : "Du steigst in der nächsten Runde ein.";
     } else if (alreadyDiscarded) {
         cardsNeededDiscard.textContent = newCardsCount > 0 ?
             `Deine ${newCardsCount} neue(n) Karte(n) sind markiert. Warte auf die anderen Spieler...` :
@@ -616,16 +740,19 @@ function update_discardPlayerHands(game) {
 }
 
 function update_discardButton() {
-    const maxDiscards = window.currentGameData.settings["discardMaxCards"] || 0;
-    submitDiscardBtn.disabled = window.currentUsername in window.currentGameData.submitted_white_cards;
+    const game = window.currentGameData;
+    if (!game) return;
+    const maxDiscards = game.settings["discardMaxCards"] || 0;
+    submitDiscardBtn.disabled = (window.currentUsername in (game.submitted_white_cards || {})) || game.paused || pendingDiscardSubmit;
     submitDiscardBtn.textContent = selectedDiscardCardsIDs.length === 0 ?
         'Keine Karte abwerfen' :
         `Abwerfen (${selectedDiscardCardsIDs.length}/${maxDiscards})`;
 }
 
 function toggleDiscardCardSelection(index, cardEl) {
-    // Blockiere während Pause
-    if (window.currentGameData.paused) { 
+    // Blockiere während Pause / nach dem Abschicken
+    const game = window.currentGameData;
+    if (!game || game.paused || game.state !== 'special_discard_round' || pendingDiscardSubmit) {
         return;
     }
     const selectedIndex = selectedDiscardCardsIDs.indexOf(index);
@@ -639,10 +766,10 @@ function toggleDiscardCardSelection(index, cardEl) {
         cardEl.classList.add('selected');
     }
 
-    if(selectedDiscardCardsIDs.length > (window.currentGameData.settings["discardMaxCards"] || 0)) {
+    if(selectedDiscardCardsIDs.length > (game.settings["discardMaxCards"] || 0)) {
         // remove oldest selection
         const oldestIndex = selectedDiscardCardsIDs.shift();
-        const oldestCardEl = document.querySelector(`.discard-card[data-index="${oldestIndex}"]`);
+        const oldestCardEl = playerHandDiscard.querySelector(`.discard-card[data-index="${oldestIndex}"]`);
         if (oldestCardEl) {
             oldestCardEl.classList.remove('selected');
         }
@@ -660,22 +787,19 @@ function updateGameState_GameEnded(game) {
     update_gameEnd(game);
     
     resultPhase.classList.add('hidden');
+    pauseOverlay.classList.add('hidden');
+    stopRoundEndTicking();
 }
 
 function update_gameEnd(game) {
     // Build winners array and sort by score descending
-    let sortedScores = Object.entries(game.scores)
+    let sortedScores = Object.entries(game.scores || {})
         .sort((a, b) => b[1] - a[1])
         .map(([player, score]) => [player, score]);
 
     //console.log("Final Scores:", sortedScores, game.scores);
 
-    // Nur verbundene Mitglieder müssen bestätigen
-    const members = game.active_players.concat(game.spectators);
-    const connectedMembers = members.filter(m => game.player_status[m] === 'connected');
-    const returnedCount = connectedMembers.filter(m => game.returned_to_lobby.includes(m)).length;
-
-    backToLobbyBtn.innerText = "Zurück zur Lobby (" + returnedCount + "/" + connectedMembers.length + ")";
+    update_backToLobbyButton(game);
 
     if (sortedScores.length > 0) {
         let playerColor = generatePlayerColor(sortedScores[0][0]);
@@ -704,11 +828,23 @@ function update_gameEnd(game) {
 
 }
 
+function update_backToLobbyButton(game) {
+    // Nur verbundene menschliche Mitglieder müssen bestätigen (Bots kehren nie zurück)
+    const bots = game.bots || [];
+    const members = (game.active_players || []).concat(game.pending_players || [], game.spectators || [])
+        .filter(m => !bots.includes(m));
+    const connectedMembers = members.filter(m => (game.player_status || {})[m] === 'connected');
+    const returned = game.returned_to_lobby || [];
+    const returnedCount = connectedMembers.filter(m => returned.includes(m)).length;
+
+    backToLobbyBtn.textContent = "Zurück zur Lobby (" + returnedCount + "/" + connectedMembers.length + ")";
+    backToLobbyBtn.disabled = returned.includes(window.currentUsername);
+}
+
 function update_resultPhase(game) {
     resultPhase.classList.remove('hidden');
     
-    let questionBlackText = game.current_black_card.card_text;
-    let winning_white_cards = game.winning_white_cards;
+    let winning_white_cards = game.winning_white_cards || {};
     let winningUsername = winning_white_cards.playerName;
     let winningAnswers = winning_white_cards.cards || [];
 
@@ -719,21 +855,22 @@ function update_resultPhase(game) {
     }
 
     // Ersetze jedes "_____" durch die entsprechende Antwort
-    winningAnswers.forEach(answer => {
-        questionBlackText = questionBlackText.replace('_____', `<strong class="filled-answer">${escapeHtml(answer)}</strong>`);
-    });
-    questionText.innerHTML = questionBlackText;
-    questionText.classList.add('winner-flip');
-    
+    questionText.innerHTML = fillBlanks((game.current_black_card || {}).card_text, winningAnswers, 'filled-answer');
     // Triggere Schaukel-Animation
+    questionText.classList.add('winner-flip');
+
+    // Benachrichtigung nur einmal pro Runde (nicht bei jedem weiteren Update im Countdown)
+    const resultKey = `${game.game_id}:${game.current_round}`;
+    const announce = resultKey !== lastAnnouncedResultKey;
+    lastAnnouncedResultKey = resultKey;
 
     if(window.currentUsername === winningUsername) {
         roundWinner.textContent = "Du gewinnst diese Runde!";
-        showNotification(`Du gewinnst diese Runde!`, 'success');
+        if (announce) showNotification(`Du gewinnst diese Runde!`, 'success');
     } else {
         var playerColor = generatePlayerColor(winningUsername);
         roundWinner.innerHTML = `<span class="player-badge" style="background-color: ${playerColor.bgColor}; color: ${playerColor.textColor};">${escapeHtml(winningUsername)}</span> gewinnt diese Runde!`;
-        showNotification(`${winningUsername} gewinnt diese Runde!`, 'success');
+        if (announce) showNotification(`${winningUsername} gewinnt diese Runde!`, 'success');
     }
 }
 
@@ -749,9 +886,9 @@ function update_czarSelection(game) {
     votingPhase.classList.remove('hidden');
     answerOptionsList.innerHTML = '';
     let isCzar = (game.czar == window.currentUsername);
-    let submitted_options = game.submitted_white_cards;
-    let playermapping = game.player_mapping;
-    let currentQuestion = game.current_black_card;
+    let submitted_options = game.submitted_white_cards || {};
+    let playermapping = game.player_mapping || [];
+    let currentQuestion = game.current_black_card || {};
 
     let winner_chosen = game.winner_chosen || false;
     let current_czar_selected_player = game.current_czar_selected_player || null;
@@ -763,11 +900,9 @@ function update_czarSelection(game) {
         :
         (winner_chosen ? 'Der Czar hat gewählt...' : 'Warte während der Czar am auswählen ist...');
 
-    for (const i in playermapping) {
+    playermapping.forEach((playerName, i) => {
         // Finde die Option, die zu diesem Spieler gehört
-        let playerName = playermapping[i];
-        //console.log("playerName:", playerName);
-        let cards = submitted_options[playerName];
+        let cards = submitted_options[playerName] || [];
 
         const optionEl = document.createElement('div');
         optionEl.className = 'answer-option';
@@ -778,17 +913,11 @@ function update_czarSelection(game) {
             optionEl.classList.add('selected-czar-choice');
         }
 
-        const answerText = currentQuestion.card_text;
-        let filledText = answerText;
-        
-        cards.forEach((answer, i) => {
-            filledText = filledText.replace('_____', `<strong class="filled-answer">${escapeHtml(answer)}</strong>`);
-        });
-        
+        const filledText = fillBlanks(currentQuestion.card_text, cards, 'filled-answer');
         optionEl.innerHTML = `<div class="answer-text">${filledText}</div>`;
         
         if (isCzar) {
-            optionEl.addEventListener('click', () => selectWinner(i, optionEl));
+            makeActivatable(optionEl, () => selectWinner(i, optionEl));
         } else if (playerName === window.currentUsername) {
             let ownCardLabel = document.createElement('div');
             ownCardLabel.className = 'own-card-label';
@@ -817,7 +946,11 @@ function update_czarSelection(game) {
                     btn.classList.add('selected-reaction');
                 }
 
-                btn.addEventListener('click', () => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    if (window.currentGameData && window.currentGameData.paused) return;
+                    // Sofortiges Feedback, der Server bestätigt mit einem game_state_update
+                    reactionsDiv.querySelectorAll('.reaction-button').forEach(b => b.classList.toggle('selected-reaction', b === btn));
                     socket.emit('submit_reaction', { to_player_index: i, points: reaction.points });
                     showNotification(`Du hast ${reaction.points > 0 ? '+' : ''}${reaction.points} Punkte gegeben!`, 'success');
                 });
@@ -830,19 +963,19 @@ function update_czarSelection(game) {
 
 
         answerOptionsList.appendChild(optionEl);
-
-    }
+    });
 }
 
 
 function selectWinner(index, optionEl) {
     
     // Blockiere während Pause
-    if (window.currentGameData.paused) {
+    const game = window.currentGameData;
+    if (!game || game.paused || game.state !== 'choosing_winner') {
         return;
     }
     
-    document.querySelectorAll('.answer-option').forEach(el => {
+    answerOptionsList.querySelectorAll('.answer-option').forEach(el => {
         el.classList.remove('selected-winner');
         el.classList.remove('winner-flip');
     });
@@ -856,20 +989,22 @@ function selectWinner(index, optionEl) {
 function update_czarInfo(game) {
     // den czar text aktualisieren "Du bist Czar", "Card Czar: XYZ" etc.
     let czar = game.czar;
+    // In #czar-text schreiben, damit das Span-Element erhalten bleibt
+    const target = czarText || czarInfo;
     if(czar == window.currentUsername) {
-        czarInfo.innerText = "Du bist der Card Czar dieser Runde!";
+        target.textContent = "Du bist der Card Czar dieser Runde!";
     } else {
-        czarInfo.innerText = czar ? `Card Czar: ${czar}` : 'Card Czar: – (wird zufällig gewählt)';
+        target.textContent = czar ? `Card Czar: ${czar}` : 'Card Czar: – (wird zufällig gewählt)';
     }
 }
 
 function update_question(game) {
     // die frage im schwarzen kasten aktualisieren
-    let black_card = game.current_black_card;
+    let black_card = game.current_black_card || {};
 
-    questionText.innerHTML = black_card["card_text"].replace(/_____/g, '<span class="blank">_____</span>');
-    cardsNeeded.textContent = black_card.num_blanks;
-    selectionMax.textContent = black_card.num_blanks;
+    questionText.innerHTML = escapeHtml(black_card["card_text"] || '').replace(/_____/g, '<span class="blank">_____</span>');
+    cardsNeeded.textContent = black_card.num_blanks || 1;
+    selectionMax.textContent = black_card.num_blanks || 1;
     
 }
 
@@ -941,32 +1076,30 @@ function update_gamehands(game) {
     if(game.currentPlayerCards) {
         currentHand = game.currentPlayerCards;
     }
-    // Auswahl verwerfen, falls sie nicht mehr zur Hand passt
-    selectedCards = selectedCards.filter(index => index < currentHand.length);
+    // Auswahl verwerfen, falls sie nicht mehr zur Hand / Frage passt
+    const numBlanks = (game.current_black_card && game.current_black_card.num_blanks) || 1;
+    selectedCards = selectedCards.filter(index => index < currentHand.length).slice(0, numBlanks);
 
-    playerHand.innerHTML = '';
+    // Hand nur neu aufbauen, wenn sie sich geändert hat (sonst springt z.B. die Scroll-Position bei jedem Update)
+    const signature = JSON.stringify([currentHand, game.currentPlayerNewCards || 0]);
+    if (signature !== lastRenderedHandSignature || playerHand.children.length !== currentHand.length) {
+        lastRenderedHandSignature = signature;
+        playerHand.innerHTML = '';
 
-    currentHand.forEach((card, index) => {
-        const cardEl = document.createElement('div');
-        cardEl.className = 'answer-card';
-        cardEl.textContent = card;
-        cardEl.dataset.index = index;
-        
-        markIfNewCard(cardEl, index, game);
+        currentHand.forEach((card, index) => {
+            const cardEl = document.createElement('div');
+            cardEl.className = 'answer-card';
+            cardEl.textContent = card;
+            cardEl.dataset.index = index;
+            
+            markIfNewCard(cardEl, index, game);
+            makeActivatable(cardEl, () => toggleCardSelection(index, cardEl));
 
-        const selectionPosition = selectedCards.indexOf(index);
-        if (selectionPosition > -1) {
-            cardEl.classList.add('selected');
-            const numberBadge = document.createElement('div');
-            numberBadge.className = 'selection-number';
-            numberBadge.textContent = selectionPosition + 1;
-            cardEl.appendChild(numberBadge);
-        }
-        cardEl.addEventListener('click', () => toggleCardSelection(index, cardEl));
-
-        playerHand.appendChild(cardEl);
-    });
+            playerHand.appendChild(cardEl);
+        });
+    }
     
+    syncHandSelection();
     updateSelectionUI();
 }
 
@@ -998,12 +1131,15 @@ function update_joinlink(game) {
 // ########################################
 // Zeige basierend auf Game-State die richtigen UI-Elemente an
 function updateGameRoom(game) {
+    if (!game) return;
     let state = game.state; // 'lobby', 'choosing_cards', 'choosing_winner', 'countdown_next_round', 'game_ended'
 
     if(game.returned_to_lobby && game.returned_to_lobby.includes(window.currentUsername)) {
         state = 'lobby';
-        window.currentGameData.state = 'lobby';
+        game.state = 'lobby';
     }
+
+    syncRoundState(game);
 
     if(state === 'lobby') {
         // zeig die lobby und aktualisiere die spielerliste, einstellungen usw.
@@ -1062,7 +1198,8 @@ function updateLobbyPlayerList(game) {
         let connection_status = player_status[player] || 'connected';
         let canKick = (game.owner == window.currentUsername) && (player != window.currentUsername);
         let canForceRole = (game.owner == window.currentUsername) && (player != window.currentUsername) && !bots.includes(player);
-        let notReturnedToLobby = !isSpectator && (game.returned_to_lobby.length > 0 && !game.returned_to_lobby.includes(player));
+        let returned = game.returned_to_lobby || [];
+        let notReturnedToLobby = !isSpectator && !bots.includes(player) && (returned.length > 0 && !returned.includes(player));
 
         let listObject = createListObject(player, isCreator, isCurrentPlayer, isSpectator, connection_status, canKick, canForceRole, notReturnedToLobby);
 
@@ -1140,7 +1277,7 @@ function displayRoundHistory(history) {
     
     container.innerHTML = '';
     
-    if (history.length === 0) {
+    if (!history || history.length === 0) {
         container.innerHTML = '<p style="text-align: center; color: #999;">Keine Runden gespielt???</p>';
         return;
     }
@@ -1164,11 +1301,11 @@ function displayRoundHistory(history) {
         card.className = 'history-card';
         
         // Fülle die Frage mit den gewinnenden Antworten
-        let filledQuestion = round.black_card.card_text;
+        let filledQuestion = escapeHtml((round.black_card || {}).card_text || '');
 
-        for(let i=0; i<round.winning_cards.length; i++) {
-            filledQuestion = filledQuestion.replace('_____', `<span class="filled-answer">${escapeHtml(round.winning_cards[i])}</span>`);
-        }
+        (round.winning_cards || []).forEach(answer => {
+            filledQuestion = filledQuestion.replace('_____', `<span class="filled-answer">${escapeHtml(answer)}</span>`);
+        });
 
         const czarColors = generatePlayerColor(round.czar || '[AUTOMATIC]');
         const winnerColors = generatePlayerColor(round.playerName);
@@ -1217,10 +1354,42 @@ function setInviteLinkVisibility(visible) {
     }
 }
 
-copyLinkBtn.addEventListener('click', () => {
+// Fallback für unsichere Kontexte (http), in denen navigator.clipboard fehlt
+function copyLinkFallback() {
+    const previousType = joinLinkInput.type;
+    joinLinkInput.type = 'text'; // Passwort-Felder lassen sich nicht kopieren
     joinLinkInput.select();
-    navigator.clipboard.writeText(joinLinkInput.value);
-    showNotification('Link kopiert!', 'success');
+    joinLinkInput.setSelectionRange(0, joinLinkInput.value.length);
+    let ok = false;
+    try {
+        ok = document.execCommand('copy');
+    } catch (e) {
+        ok = false;
+    }
+    joinLinkInput.type = previousType;
+    window.getSelection()?.removeAllRanges();
+    return ok;
+}
+
+copyLinkBtn.addEventListener('click', async () => {
+    let ok = false;
+    if (navigator.clipboard && window.isSecureContext) {
+        try {
+            await navigator.clipboard.writeText(joinLinkInput.value);
+            ok = true;
+        } catch (e) {
+            ok = false;
+        }
+    }
+    if (!ok) {
+        ok = copyLinkFallback();
+    }
+    if (ok) {
+        showNotification('Link kopiert!', 'success');
+    } else {
+        setInviteLinkVisibility(true);
+        showNotification('Kopieren nicht möglich – bitte den Link manuell kopieren', 'error');
+    }
 });
 
 // Kick Player Function
@@ -1270,15 +1439,20 @@ socket.on('game_started', (game) => {
 });
 
 socket.on('left_game', () => {
-    window.currentGameData = null;
+    resetLocalGameState();
     window.ui.showServerLobby();
 });
 
 // Player submitted
 socket.on('player_submitted', (data) => {
+    if (!window.currentGameData) return;
     // Czar und Spectator sehen zusätzlich den Abgabestatus
     update_czarDeliveryInfo(data.submitted_count, data.total_players);
-    showNotification(`${data.username} hat abgegeben`, 'info');
+    if (data.username === window.currentUsername) {
+        showNotification('Karten abgegeben!', 'success');
+    } else {
+        showNotification(`${data.username} hat abgegeben`, 'info');
+    }
 });
 
 function update_czarWaitingTitle(game) {
