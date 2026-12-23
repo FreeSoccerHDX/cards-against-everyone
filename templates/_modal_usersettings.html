@@ -1,22 +1,21 @@
 <div id="user-settings-modal" class="modal">
-    <div class="modal-content">
-        <h2>Benutzereinstellungen</h2>
-        <div class="form-group">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="user-settings-title">
+        <h2 id="user-settings-title">Benutzereinstellungen</h2>
+        <div class="form-group setting-row">
             <!-- DarkMode/LightMode -->
             <label for="dark-mode-toggle" id="dark-mode-label">Light Mode</label>
             <input type="checkbox" id="dark-mode-toggle">
-            
-            <div class="volume-container">
-                <input
-                    id="volume"
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value="50"
-                >
-                <div class="volume-value">Lautstärke: <span id="volumeValue">50</span></div>
-            </div>
+        </div>
+        <div class="form-group volume-container">
+            <label for="volume" class="volume-value">Lautstärke: <span id="volumeValue">50</span></label>
+            <input
+                id="volume"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value="50"
+            >
         </div>
         <div class="modal-actions">
             <button id="user-settings-close" class="btn-secondary">Schließen</button>
